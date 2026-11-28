@@ -541,6 +541,321 @@ namespace PdfLexer.Tests
         }
 
         [Fact]
+        public void RemoveUnusedResources_PreservesResourcesNeededByDeeplyNestedForms()
+        {
+            var page = new PdfPage(PageSize.LETTER);
+            var font = Standard14Font.GetHelvetica();
+            page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.Font)[new PdfName("F1")] = font.GetPdfFont();
+
+            var form3 = new XObjForm();
+            form3.NativeObject.Contents = new PdfByteArrayStreamContents(System.Text.Encoding.ASCII.GetBytes("/F1 12 Tf (Deep) Tj"));
+
+            var form2 = new XObjForm();
+            form2.NativeObject.Contents = new PdfByteArrayStreamContents(System.Text.Encoding.ASCII.GetBytes("/Form3 Do"));
+
+            var form1 = new XObjForm();
+            var form1Res = new PdfDictionary();
+            var form1XObjs = form1Res.GetOrCreateValue<PdfDictionary>(PdfName.XObject);
+            form1XObjs[new PdfName("Form2")] = form2.NativeObject;
+            form1XObjs[new PdfName("Form3")] = form3.NativeObject;
+            form1.Resources = form1Res;
+            form1.NativeObject.Contents = new PdfByteArrayStreamContents(System.Text.Encoding.ASCII.GetBytes("/Form2 Do"));
+
+            var form1Name = new PdfName("Form1");
+            page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.XObject)[form1Name] = form1.NativeObject;
+
+            using (var writer = page.GetWriter())
+            {
+                writer.Op(new Do_Op(form1Name));
+            }
+
+            page.RemoveUnusedResources();
+
+            Assert.True(page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.Font).ContainsKey(new PdfName("F1")));
+            Assert.True(page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.XObject).ContainsKey(form1Name));
+        }
+
+        [Fact]
+        public void PageContentScanner_MergeResources_PreservesIndirectParentFontDict()
+        {
+            var page = new PdfPage(PageSize.LETTER);
+            var pageFonts = new PdfDictionary();
+            pageFonts[new PdfName("F1")] = Standard14Font.GetHelvetica().GetPdfFont();
+            page.Resources[PdfName.Font] = pageFonts.Indirect();
+
+            var form = new XObjForm();
+            var formRes = new PdfDictionary();
+            formRes.GetOrCreateValue<PdfDictionary>(PdfName.Font)[new PdfName("F2")] = Standard14Font.GetTimesRoman().GetPdfFont();
+            form.Resources = formRes;
+            form.NativeObject.Contents = new PdfByteArrayStreamContents(System.Text.Encoding.ASCII.GetBytes("/F1 12 Tf (Hi) Tj"));
+
+            var formName = new PdfName("Form1");
+            page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.XObject)[formName] = form.NativeObject;
+
+            using (var writer = page.GetWriter())
+            {
+                writer.Op(new Do_Op(formName));
+            }
+
+            var foundF1InForm = false;
+            var scanner = new PageContentScanner(ParsingContext.Current, page, flattenForms: true);
+            while (scanner.Advance())
+            {
+                if (scanner.CurrentOperator == PdfLexer.Operators.PdfOperatorType.Tf)
+                {
+                    foundF1InForm = scanner.Resources.Get<PdfDictionary>(PdfName.Font)?.ContainsKey(new PdfName("F1")) ?? false;
+                }
+            }
+
+            Assert.True(foundF1InForm);
+        }
+
+        [Fact]
+        public void PageContentScanner_CyclicFormReference_DoesNotInfiniteLoop()
+        {
+            var page = new PdfPage(PageSize.LETTER);
+            var form = new XObjForm();
+            form.NativeObject.Contents = new PdfByteArrayStreamContents(System.Text.Encoding.ASCII.GetBytes("/Form1 Do"));
+
+            var formName = new PdfName("Form1");
+            page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.XObject)[formName] = form.NativeObject;
+
+            using (var writer = page.GetWriter())
+            {
+                writer.Op(new Do_Op(formName));
+            }
+
+            var ops = 0;
+            var scanner = new PageContentScanner(ParsingContext.Current, page, flattenForms: true);
+            while (scanner.Advance() && ops < 100)
+            {
+                ops++;
+            }
+
+            Assert.True(ops < 100);
+        }
+
+        [Fact]
+        public void RemoveUnusedResources_PreservesResourcesUsedByExtGStateSMask()
+        {
+            var page = new PdfPage(PageSize.LETTER);
+            var fontDict = page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.Font);
+            fontDict[new PdfName("F1")] = Standard14Font.GetHelvetica().GetPdfFont();
+            fontDict[new PdfName("FUnused")] = Standard14Font.GetTimesRoman().GetPdfFont();
+
+            var imgDict = new PdfDictionary();
+            imgDict[PdfName.TypeName] = PdfName.XObject;
+            imgDict[PdfName.Subtype] = PdfName.Image;
+            var imgStream = new PdfStream(imgDict, new PdfByteArrayStreamContents(new byte[] { 0 }));
+            var xobjDict = page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.XObject);
+            xobjDict[new PdfName("Im1")] = imgStream;
+            xobjDict[new PdfName("ImUnused")] = new XObjForm().NativeObject;
+
+            var smaskForm = new XObjForm();
+            smaskForm.NativeObject.Contents = new PdfByteArrayStreamContents(System.Text.Encoding.ASCII.GetBytes("/F1 12 Tf (Mask) Tj /Im1 Do"));
+
+            var smaskDict = new PdfDictionary();
+            smaskDict[new PdfName("G")] = smaskForm.NativeObject;
+            var gsDict = new PdfDictionary();
+            gsDict[PdfName.SMask] = smaskDict;
+            page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.ExtGState)[new PdfName("GS1")] = gsDict;
+
+            page.NativeObject[PdfName.Contents] = new PdfStream(new PdfDictionary(), new PdfByteArrayStreamContents(System.Text.Encoding.ASCII.GetBytes("/GS1 gs")));
+
+            page.RemoveUnusedResources();
+
+            var resFonts = page.Resources.Get<PdfDictionary>(PdfName.Font)!;
+            var resXObjs = page.Resources.Get<PdfDictionary>(PdfName.XObject)!;
+            Assert.True(resFonts.ContainsKey(new PdfName("F1")));
+            Assert.False(resFonts.ContainsKey(new PdfName("FUnused")));
+            Assert.True(resXObjs.ContainsKey(new PdfName("Im1")));
+            Assert.False(resXObjs.ContainsKey(new PdfName("ImUnused")));
+        }
+
+        [Fact]
+        public void RemoveUnusedResources_PreservesResourcesUsedByTilingPattern()
+        {
+            var page = new PdfPage(PageSize.LETTER);
+            var fontDict = page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.Font);
+            fontDict[new PdfName("F1")] = Standard14Font.GetHelvetica().GetPdfFont();
+            fontDict[new PdfName("FUnused")] = Standard14Font.GetTimesRoman().GetPdfFont();
+
+            var imgDict = new PdfDictionary();
+            imgDict[PdfName.TypeName] = PdfName.XObject;
+            imgDict[PdfName.Subtype] = PdfName.Image;
+            var xobjDict = page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.XObject);
+            xobjDict[new PdfName("Im1")] = new PdfStream(imgDict, new PdfByteArrayStreamContents(new byte[] { 0 }));
+            xobjDict[new PdfName("ImUnused")] = new XObjForm().NativeObject;
+
+            var patDict = new PdfDictionary();
+            patDict[PdfName.TypeName] = PdfName.Pattern;
+            patDict[new PdfName("PatternType")] = new PdfIntNumber(1);
+            var patStream = new PdfStream(patDict, new PdfByteArrayStreamContents(System.Text.Encoding.ASCII.GetBytes("/F1 10 Tf (P) Tj /Im1 Do")));
+            page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.Pattern)[new PdfName("P1")] = patStream;
+
+            page.NativeObject[PdfName.Contents] = new PdfStream(new PdfDictionary(), new PdfByteArrayStreamContents(System.Text.Encoding.ASCII.GetBytes("/Pattern cs /P1 scn 0 0 10 10 re f")));
+
+            page.RemoveUnusedResources();
+
+            var resFonts = page.Resources.Get<PdfDictionary>(PdfName.Font)!;
+            var resXObjs = page.Resources.Get<PdfDictionary>(PdfName.XObject)!;
+            Assert.True(resFonts.ContainsKey(new PdfName("F1")));
+            Assert.False(resFonts.ContainsKey(new PdfName("FUnused")));
+            Assert.True(resXObjs.ContainsKey(new PdfName("Im1")));
+            Assert.False(resXObjs.ContainsKey(new PdfName("ImUnused")));
+        }
+
+        [Fact]
+        public void RemoveUnusedResources_PreservesResourcesUsedByAnnotations()
+        {
+            var page = new PdfPage(PageSize.LETTER);
+            var fontDict = page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.Font);
+            fontDict[new PdfName("FAp")] = Standard14Font.GetHelvetica().GetPdfFont();
+            fontDict[new PdfName("FDa")] = Standard14Font.GetHelvetica().GetPdfFont();
+            fontDict[new PdfName("FUnused")] = Standard14Font.GetTimesRoman().GetPdfFont();
+
+            var xobjDict = page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.XObject);
+            var imgDict = new PdfDictionary();
+            imgDict[PdfName.TypeName] = PdfName.XObject;
+            imgDict[PdfName.Subtype] = PdfName.Image;
+            xobjDict[new PdfName("ImAp")] = new PdfStream(imgDict, new PdfByteArrayStreamContents(new byte[] { 0 }));
+            xobjDict[new PdfName("ImUnused")] = new XObjForm().NativeObject;
+
+            var apStateStream = new XObjForm();
+            apStateStream.NativeObject.Contents = new PdfByteArrayStreamContents(System.Text.Encoding.ASCII.GetBytes("/FAp 12 Tf (On) Tj /ImAp Do"));
+            var apStates = new PdfDictionary { [new PdfName("On")] = apStateStream.NativeObject };
+            var apDict = new PdfDictionary { [PdfName.N] = apStates };
+
+            var parentField = new PdfDictionary { [new PdfName("DA")] = new PdfString("/FDa 10 Tf 0 g") };
+            var annot = new PdfDictionary
+            {
+                [new PdfName("AP")] = apDict,
+                [PdfName.Parent] = parentField,
+            };
+            page.NativeObject[PdfName.Annots] = new PdfArray { annot };
+
+            page.RemoveUnusedResources();
+
+            var resFonts = page.Resources.Get<PdfDictionary>(PdfName.Font)!;
+            var resXObjs = page.Resources.Get<PdfDictionary>(PdfName.XObject)!;
+            Assert.True(resFonts.ContainsKey(new PdfName("FAp")));
+            Assert.True(resFonts.ContainsKey(new PdfName("FDa")));
+            Assert.False(resFonts.ContainsKey(new PdfName("FUnused")));
+            Assert.True(resXObjs.ContainsKey(new PdfName("ImAp")));
+            Assert.False(resXObjs.ContainsKey(new PdfName("ImUnused")));
+        }
+
+        [Fact]
+        public void RemoveUnusedResources_ScansType3CharProcsAndRemovesUnused()
+        {
+            var page = new PdfPage(PageSize.LETTER);
+            var imgDict = new PdfDictionary();
+            imgDict[PdfName.TypeName] = PdfName.XObject;
+            imgDict[PdfName.Subtype] = PdfName.Image;
+            var xobjDict = page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.XObject);
+            xobjDict[new PdfName("ImChar")] = new PdfStream(imgDict, new PdfByteArrayStreamContents(new byte[] { 0 }));
+            xobjDict[new PdfName("ImUnused")] = new XObjForm().NativeObject;
+
+            var charProc = new PdfStream(new PdfDictionary(), new PdfByteArrayStreamContents(System.Text.Encoding.ASCII.GetBytes("100 0 d0 /ImChar Do")));
+            var type3 = new PdfDictionary
+            {
+                [PdfName.TypeName] = PdfName.Font,
+                [PdfName.Subtype] = PdfName.Type3,
+                [PdfName.CharProcs] = new PdfDictionary { [new PdfName("a")] = charProc },
+            };
+
+            var fontDict = page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.Font);
+            fontDict[new PdfName("T3")] = type3;
+            fontDict[new PdfName("FUnused")] = Standard14Font.GetTimesRoman().GetPdfFont();
+
+            page.NativeObject[PdfName.Contents] = new PdfStream(new PdfDictionary(), new PdfByteArrayStreamContents(System.Text.Encoding.ASCII.GetBytes("BT /T3 12 Tf (a) Tj ET")));
+
+            page.RemoveUnusedResources();
+
+            var resFonts = page.Resources.Get<PdfDictionary>(PdfName.Font)!;
+            var resXObjs = page.Resources.Get<PdfDictionary>(PdfName.XObject)!;
+            Assert.True(resFonts.ContainsKey(new PdfName("T3")));
+            Assert.False(resFonts.ContainsKey(new PdfName("FUnused")));
+            Assert.True(resXObjs.ContainsKey(new PdfName("ImChar")));
+            Assert.False(resXObjs.ContainsKey(new PdfName("ImUnused")));
+        }
+
+        [Fact]
+        public void RemoveUnusedResources_AbortsWhenDoOrTfCannotBeParsed()
+        {
+            var page = new PdfPage(PageSize.LETTER);
+            var fontDict = page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.Font);
+            fontDict[new PdfName("F1")] = Standard14Font.GetHelvetica().GetPdfFont();
+            var xobjDict = page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.XObject);
+            xobjDict[new PdfName("X1")] = new XObjForm().NativeObject;
+
+            // Malformed Do with no operand
+            page.NativeObject[PdfName.Contents] = new PdfStream(new PdfDictionary(), new PdfByteArrayStreamContents(System.Text.Encoding.ASCII.GetBytes("Do")));
+
+            page.RemoveUnusedResources();
+
+            Assert.True(page.Resources.Get<PdfDictionary>(PdfName.Font)!.ContainsKey(new PdfName("F1")));
+            Assert.True(page.Resources.Get<PdfDictionary>(PdfName.XObject)!.ContainsKey(new PdfName("X1")));
+        }
+
+        [Fact]
+        public void RemoveUnusedResources_PreservesFontsAfterInlineImageContainingFalseEI()
+        {
+            var page = new PdfPage(PageSize.LETTER);
+            var usedFont = Standard14Font.GetHelvetica();
+            var unusedFont = Standard14Font.GetTimesRoman();
+            var fontDict = page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.Font);
+            fontDict[new PdfName("F1")] = usedFont.GetPdfFont();
+            fontDict[new PdfName("F2")] = unusedFont.GetPdfFont();
+
+            var ms = new MemoryStream();
+            ms.Write(System.Text.Encoding.ASCII.GetBytes("q BI /W 4 /H 4 /BPC 8 /CS /RGB /F /DCT ID "));
+            ms.Write(new byte[] {
+                0xFF, 0xD8,
+                0xFF, 0xDA, 0x00, 0x06, 0x01, 0x01, 0x00, 0x00,
+                0x09, (byte)'E', (byte)'I', 0x0C, 0x12, (byte)'O', 0x20, (byte)'H', 0x90, 0xB3, 0x28,
+                0xFF, 0xD9
+            });
+            ms.Write(System.Text.Encoding.ASCII.GetBytes(" EI Q BT /F1 12 Tf (Hi) Tj ET"));
+
+            page.NativeObject[PdfName.Contents] = new PdfStream(new PdfDictionary(), new PdfByteArrayStreamContents(ms.ToArray()));
+
+            page.RemoveUnusedResources();
+
+            var fontsAfter = page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.Font);
+            Assert.True(fontsAfter.ContainsKey(new PdfName("F1")));
+            Assert.False(fontsAfter.ContainsKey(new PdfName("F2")));
+        }
+
+        [Fact]
+        public void RemoveUnusedResources_AbortsWhenAuxiliaryStreamCannotBeDecoded()
+        {
+            var page = new PdfPage(PageSize.LETTER);
+            page.Resources.GetOrCreateValue<PdfDictionary>(PdfName.Font)[new PdfName("F1")] = Standard14Font.GetHelvetica().GetPdfFont();
+
+            var badDict = new PdfDictionary
+            {
+                [PdfName.TypeName] = PdfName.XObject,
+                [PdfName.Subtype] = PdfName.Form,
+                [PdfName.Filter] = new PdfName("UnknownTestFilter"),
+            };
+            var badContents = new PdfByteArrayStreamContents(new byte[] { 1, 2, 3 })
+            {
+                Filters = new PdfName("UnknownTestFilter"),
+            };
+            var badAp = new PdfStream(badDict, badContents);
+            var annot = new PdfDictionary
+            {
+                [new PdfName("AP")] = new PdfDictionary { [PdfName.N] = badAp },
+            };
+            page.NativeObject[PdfName.Annots] = new PdfArray { annot };
+
+            page.RemoveUnusedResources();
+
+            Assert.True(page.Resources.Get<PdfDictionary>(PdfName.Font)!.ContainsKey(new PdfName("F1")));
+        }
+
+        [Fact]
         public void DeduplicateResources_HandlesEquivalentResourceDictionaries()
         {
             using var doc = PdfDocument.Create();

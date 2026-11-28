@@ -19,6 +19,7 @@ public struct ScannerInfo
     public int Position { get; internal set; }
     public bool Form { get; internal set; }
     public string FormName { get; internal set; }
+    internal PdfDictionary Resources { get; set; }
 }
 
 public ref struct PageContentScanner
@@ -217,7 +218,8 @@ public ref struct PageContentScanner
                     CurrentOperator = Scanner.CurrentOperator;
                     return true;
                 }
-                if (stack.Any(x => Object.ReferenceEquals(x.Stream, form.Dictionary)))
+                if (ReferenceEquals(CurrentForm, form.Dictionary) ||
+                    stack.Any(x => ReferenceEquals(x.Stream?.Dictionary, form.Dictionary)))
                 {
                     // cyclic
                     Context.Error("Cyclic form reference: " + doOp.name);
@@ -409,6 +411,7 @@ public ref struct PageContentScanner
             Position = Scanner.Position,
             Form = CurrentFormName != null,
             FormName = CurrentFormName!,
+            Resources = Resources,
         });
 
         CurrentStream = NextForm;
@@ -421,9 +424,8 @@ public ref struct PageContentScanner
 
         UpdateCurrentStreamId();
 
-        var pr = Page.Get<PdfDictionary>(PdfName.Resources);
         var fr = CurrentForm.Get<PdfDictionary>(PdfName.Resources);
-        Resources = GetResources(pr, fr);
+        Resources = GetResources(Resources, fr);
 
         if (CurrentForm.Get<PdfArray>(PdfName.Matrix) != null)
         {
@@ -447,10 +449,10 @@ public ref struct PageContentScanner
 
     private void PopForm()
     {
-        State = MultiPageState.Reading;
-        var prev = stack.Last();
+        var lastIndex = stack.Count - 1;
+        var prev = stack[lastIndex];
         State = prev.Form ? MultiPageState.ReadingForm : MultiPageState.Reading;
-        stack.Remove(prev);
+        stack.RemoveAt(lastIndex);
         CurrentBuffer?.Dispose();
         CurrentBuffer = prev.Contents;
         CurrentStream = prev.Stream;
@@ -459,9 +461,7 @@ public ref struct PageContentScanner
         Scanner = CurrentBuffer.GetScanner(Context);
         Scanner.SetPosition(prev.Position);
 
-        var pr = Page.Get<PdfDictionary>(PdfName.Resources);
-        var fr = CurrentForm?.Get<PdfDictionary>(PdfName.Resources);
-        Resources = GetResources(pr, fr);
+        Resources = prev.Resources;
 
         UpdateCurrentStreamId();
     }
@@ -477,66 +477,12 @@ public ref struct PageContentScanner
 
     internal bool TryGetForm(PdfName name, [NotNullWhen(true)] out PdfStream? found)
     {
-        found = null;
-        if (CurrentForm != null && TryGetForm(CurrentForm, out var formFound, out var isForm))
+        if (TryGetXObject(name, out found, out var isForm) && isForm)
         {
-            if (isForm && formFound != null)
-            {
-                found = formFound;
-                return true;
-            }
-            return false;
-        }
-
-        if (TryGetForm(Page, out var pageFound, out isForm) && isForm && pageFound != null)
-        {
-            found = pageFound;
             return true;
         }
-
+        found = null;
         return false;
-
-        bool TryGetForm(PdfDictionary obj, out PdfStream? form, out bool isForm)
-        {
-            form = null;
-            isForm = false;
-            if (obj.TryGetValue<PdfDictionary>(PdfName.Resources, out var res) &&
-                res.TryGetValue<PdfDictionary>(PdfName.XObject, out var xobj) &&
-                xobj.TryGetValue(name, out var formObj)
-                )
-            {
-                if (formObj == null) { form = null; return false; }
-                formObj = formObj.Resolve();
-                if (formObj.Type == PdfObjectType.DictionaryObj)
-                {
-                    // special handling for forms that have no contents
-                    // review all the special forms and see how to handle those
-                    var fd = (PdfDictionary)formObj;
-                    if (fd.TryGetValue<PdfName>(PdfName.Subtype, out var st) &&
-                        st == PdfName.Form)
-                    {
-                        isForm = true;
-                        form = new PdfStream(fd, new PdfByteArrayStreamContents(new byte[0]));
-                    }
-                    else
-                    {
-                        form = null;
-                    }
-                }
-                else if (formObj.Type == PdfObjectType.StreamObj)
-                {
-                    form = (PdfStream)formObj;
-                    if (form.Dictionary.TryGetValue<PdfName>(PdfName.Subtype, out var st) &&
-                        st == PdfName.Form)
-                    {
-                        isForm = true;
-                    }
-                }
-                else { form = null!; }
-                return true; // special case with isform false
-            }
-            return false;
-        }
     }
 
     internal bool TryGetColorSpace(PdfName name, [NotNullWhen(true)] out IPdfObject? found)
@@ -640,7 +586,7 @@ public ref struct PageContentScanner
         isForm = false;
         found = null;
         if (
-            Resources.TryGetValue<PdfDictionary>(PdfName.XObject, out var xobj)
+            Resources.TryGetValue<PdfDictionary>(PdfName.XObject, out var xobj, errorOnMismatch: false)
             && xobj.TryGetValue(name, out var formObj)
                 )
         {
@@ -673,59 +619,8 @@ public ref struct PageContentScanner
         return false;
     }
 
-    internal bool TryGetXObj(PdfName name, [NotNullWhen(true)] out PdfStream? found, out bool isForm)
-    {
-        if (CurrentForm != null && TryGetXObjInt(CurrentForm, out found, out isForm))
-        {
-            return true;
-        }
-
-        if (TryGetXObjInt(Page, out found, out isForm))
-        {
-            return true;
-        }
-
-        found = null;
-        return false;
-
-        bool TryGetXObjInt(PdfDictionary obj, [NotNullWhen(true)] out PdfStream? form, out bool isForm)
-        {
-            form = null;
-            isForm = false;
-            if (obj.TryGetValue<PdfDictionary>(PdfName.Resources, out var res) &&
-                res.TryGetValue<PdfDictionary>(PdfName.XObject, out var xobj) &&
-                xobj.TryGetValue(name, out var formObj)
-                )
-            {
-                if (formObj == null) { form = null; return false; }
-                formObj = formObj.Resolve();
-                if (formObj.Type == PdfObjectType.DictionaryObj)
-                {
-                    // special handling for forms that have no contents
-                    // review all the special forms and see how to handle those
-                    var fd = (PdfDictionary)formObj;
-                    form = new PdfStream(fd, new PdfByteArrayStreamContents(new byte[0]));
-                    if (fd.TryGetValue<PdfName>(PdfName.Subtype, out var st) &&
-                        st == PdfName.Form)
-                    {
-                        isForm = true;
-                    }
-                }
-                else if (formObj.Type == PdfObjectType.StreamObj)
-                {
-                    form = (PdfStream)formObj;
-                    if (form.Dictionary.TryGetValue<PdfName>(PdfName.Subtype, out var st) &&
-                        st == PdfName.Form)
-                    {
-                        isForm = true;
-                    }
-                }
-                else { form = null; return false; } // todo warning with type
-                return true;
-            }
-            return false;
-        }
-    }
+    internal bool TryGetXObj(PdfName name, [NotNullWhen(true)] out PdfStream? found, out bool isForm) =>
+        TryGetXObject(name, out found, out isForm);
 
 
     internal PdfDictionary? GetFontObj(PdfName name)
@@ -763,7 +658,7 @@ public ref struct PageContentScanner
     }
 
 
-    private static PdfDictionary GetResources(PdfDictionary? parentResources, PdfDictionary? childResources)
+    internal static PdfDictionary GetResources(PdfDictionary? parentResources, PdfDictionary? childResources)
     {
         if (parentResources == null)
         {
@@ -789,17 +684,17 @@ public ref struct PageContentScanner
             {
                 continue; // warn?
             }
-            if (!result.TryGetValue(kvp.Key, out var sd) || sd.Type != PdfObjectType.DictionaryObj)
+            PdfDictionary psd;
+            if (!result.TryGetValue<PdfDictionary>(kvp.Key, out var tc, errorOnMismatch: false))
             {
-                sd = new PdfDictionary();
-                result[kvp.Key] = sd;
-            } else
-            {
-                var tc = (PdfDictionary)sd.Resolve();
-                sd = tc.CloneShallow();
-                result[kvp.Key] = sd;
+                psd = new PdfDictionary();
+                result[kvp.Key] = psd;
             }
-            var psd = (PdfDictionary)sd;
+            else
+            {
+                psd = tc.CloneShallow();
+                result[kvp.Key] = psd;
+            }
             var csd = (PdfDictionary)val;
             foreach (var skvp in csd)
             {

@@ -1,16 +1,16 @@
 {"PdfName":"__20130226130259.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"__aboutstacks.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"__aboutstacks.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__annotation-as.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__bug1037816.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__bug1064894.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__bug1072164.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"__bug1077808.pdf","Errs":["Error during crossref parsing: Unable to find startxref token."],"ErrCount":1,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":3}
+{"PdfName":"__bug1077808.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__bug1108753.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__bug1123803.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__bug1130815.pdf","Errs":["Font data before font set, falling back to helvetica","Font data before font set, falling back to helvetica","Font data before font set, falling back to helvetica","Font data before font set, falling back to helvetica","Font data before font set, falling back to helvetica","Incorrect operand count for gs, got 10, expected 1.","Incorrect operand count for Do, got 11, expected 1.","Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length.","Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length."],"ErrCount":2149,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__issue11052.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue1127.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"__issue11287.pdf","Errs":[],"ErrCount":0,"FailedPages":[0,2],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"__issue11287.pdf","Errs":[],"ErrCount":0,"FailedPages":[2],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"multiple-filters-length-zero.pdf","Errs":["Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length."],"ErrCount":2,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"noembed-eucjp.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"noembed-identity-2.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
@@ -26,7 +26,7 @@
 {"PdfName":"pdfjsbad1586.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"pdfkit_compressed.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"personwithdog.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"pr12564.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"pr12564.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"pr12828.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"pr4922.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"pr6531_2.pdf","Errs":null,"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":"PdfLexerPasswordException","Status":1}
@@ -55,7 +55,7 @@
 {"PdfName":"ZapfDingbats.pdf","Errs":[],"ErrCount":0,"FailedPages":[1],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"zero_descent.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"zerowidthline.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"bug1020226.pdf","Errs":["Found end of data before dictionary end\r\n\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000","Unknown token encountered parsing nested item:  obj \r\n\u003C\u003C\r\n/Resources \r\n\u003E","Parsing ended unexpectedly for looking nested item end:  obj \r\n\u003C\u003C\r\n/Resources \r\n\u003E","Pdf dictionary was malformed, expected PdfName for key, got NumericObj","Pdf dictionary was malformed, expected PdfName for key, got NumericObj","Unknown token encountered parsing nested item:  obj \r\n\u003C\u003C\r\n/Resources \r\n\u003E","Parsing ended unexpectedly for looking nested item end:  obj \r\n\u003C\u003C\r\n/Resources \r\n\u003E","Pdf dictionary was malformed, expected PdfName for key, got NumericObj","Pdf dictionary was malformed, expected PdfName for key, got NumericObj","Indirect object not followed by endobj token: 1 0 obj \r\n\u003C\u003C\r\n/Pages 2 0 ","Indirect object not followed by endobj token: /Contents 811 0 R\r\n811 0 "],"ErrCount":12,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":3}
+{"PdfName":"bug1020226.pdf","Errs":["Found end of data before dictionary end\r\n","Unknown token encountered parsing nested item:  obj \r\n\u003C\u003C\r\n/Resources \r\n\u003E","Parsing ended unexpectedly for looking nested item end:  obj \r\n\u003C\u003C\r\n/Resources \r\n\u003E","Pdf dictionary was malformed, expected PdfName for key, got NumericObj","Pdf dictionary was malformed, expected PdfName for key, got NumericObj","Unknown token encountered parsing nested item:  obj \r\n\u003C\u003C\r\n/Resources \r\n\u003E","Parsing ended unexpectedly for looking nested item end:  obj \r\n\u003C\u003C\r\n/Resources \r\n\u003E","Pdf dictionary was malformed, expected PdfName for key, got NumericObj","Pdf dictionary was malformed, expected PdfName for key, got NumericObj","Indirect object not followed by endobj token: 1 0 obj \r\n\u003C\u003C\r\n/Pages 2 0 ","Indirect object not followed by endobj token: /Contents 811 0 R\r\n811 0 "],"ErrCount":12,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":3}
 {"PdfName":"bug1250079.pdf","Errs":["Error during crossref parsing: Unable to find startxref token.","Found end of data before dictionary end904e5a162f03815bfbf836e31","Parsing ended unexpectedly for looking nested item end: \u003C904e5a162f03815bfbf836e3"],"ErrCount":3,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":3}
 {"PdfName":"bug1606566.pdf","Errs":["Error during crossref parsing: Invalid token found at xref offset: Unknown","Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length."],"ErrCount":3,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":3}
 {"PdfName":"close-path-bug.pdf","Errs":["Error during crossref parsing: XRef offset larger than document size, 1556 (1520 size)","Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length."],"ErrCount":3,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
@@ -70,25 +70,25 @@
 {"PdfName":"issue9105_reduced.pdf","Errs":["Error during crossref parsing: Invalid token found at xref offset: Unknown","Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length.","Indirect object not followed by endobj token: 2 0 obj \r\n\u003C\u003C\r\n/Pages 3 0 "],"ErrCount":4,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue9252.pdf","Errs":["Error during crossref parsing: XRef offset larger than document size, 36673 (1289 size)","Bad decimal found in content stream: ."],"ErrCount":2,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue11330.pdf","Errs":["Error during crossref parsing: No object found at offset, found token of type ArrayEnd: \u0027\u003E\u003E\rendobj\r             \r\n\u0027"],"ErrCount":1,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"__issue11385.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"__issue11526.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"__issue11385.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"__issue11526.pdf","Errs":[],"ErrCount":0,"FailedPages":[0,1],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__issue11678.pdf","Errs":["Unkown operator found: D","Incorrect operand count for re, got 1, expected 4.","Unkown operator found: E","Incorrect operand count for c, got 1, expected 6.","Incorrect operand count for Do, got 2, expected 1.","Incorrect operand count for g, got 0, expected 1.","Incorrect operand count for J, got 9, expected 1.","Unkown operator found: A","Unkown operator found: Tmc","Incorrect operand count for Do, got 2, expected 1.","Incorrect operand count for g, got 0, expected 1."],"ErrCount":23,"FailedPages":[1],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__issue1169.pdf","Errs":[],"ErrCount":0,"FailedPages":[0,1,2,3,4,5,6],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__issue11794.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue9418.pdf","Errs":["Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length.","XRef offset for 16 0 R was not valid: Mismatched token, found StartObj, expected NumericObj: obj\r\n\u003C\u003C/Type /FontDescrip","XRef offset repairs to 4046","Pdf dictionary followed by start stream token did not contain /Length.","Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length.","XRef offset for 18 0 R was not valid: Mismatched token, found Unknown, expected NumericObj: \u0006/0??!F???=?\b3????;????9?","XRef offset repairs to 4021","XRef offset for 4 0 R was not valid: Mismatched token, found Unknown, expected NumericObj: x???\u002B\u001C?;[??J??#?x2???3\u001E?6","XRef offset repairs to 7981"],"ErrCount":46,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"operator-in-TJ-array.pdf","Errs":["Error during crossref parsing: Invalid token found at xref offset: Unknown","Pdf dictionary followed by start stream token did not contain /Length.","Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length.","Indirect object not followed by endobj token: xref\r\n0 11\r\n0000000000 65","Incorrect operand count for Tc, got 3, expected 1.","Incorrect operand count for Tc, got 3, expected 1.","Incorrect operand count for Tc, got 3, expected 1.","Incorrect operand count for Tc, got 3, expected 1."],"ErrCount":9,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"pr6531_1.pdf","Errs":null,"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":"PdfLexerPasswordException","Status":1}
-{"PdfName":"prefilled_f1040.pdf","Errs":["Error during crossref parsing: Token that /Prev entry pointed to at 299157 was not a numeric, expected N N obj. Got: Xref"],"ErrCount":1,"FailedPages":[0,1],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"prefilled_f1040.pdf","Errs":["Error during crossref parsing: Token that /Prev entry pointed to at 299157 was not a numeric, expected N N obj. Got: Xref"],"ErrCount":1,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"scan-bad.pdf","Errs":["Error during crossref parsing: Unable to find startxref token."],"ErrCount":1,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"ThuluthFeatures.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"ThuluthFeatures.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"xref_command_missing.pdf","Errs":["Error during crossref parsing: Invalid token found at xref offset: StringStart","Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length."],"ErrCount":3,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue11871.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue12233.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
-{"PdfName":"__issue12294.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
+{"PdfName":"__issue12294.pdf","Errs":[],"ErrCount":0,"FailedPages":[1],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__issue12392.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue12402.pdf","Errs":["Error during crossref parsing: No object found at offset, found token of type Unknown: \u0027\u003E\n/CreationDate(D:2019072\u0027"],"ErrCount":1,"FailedPages":[0,1,2,3,4,5,6,7],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__issue12714.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"__issue12716.pdf","Errs":[],"ErrCount":0,"FailedPages":[1],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"__issue12716.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue12752.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue12909.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue1309.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
@@ -115,7 +115,7 @@
 {"PdfName":"__bug1292316.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__issue3062.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue3064.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
-{"PdfName":"__issue3248.pdf","Errs":null,"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":"Stream decoding of type DCTDecode has not been implemented.","Status":0}
+{"PdfName":"__issue3248.pdf","Errs":null,"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":"Index was out of range. Must be non-negative and less than the size of the collection. (Parameter \u0027index\u0027)","Status":0}
 {"PdfName":"__issue3384.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue3427.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue3591.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
@@ -130,13 +130,13 @@
 {"PdfName":"__issue4883.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue4890.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue4914.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"__issue4926.pdf","Errs":null,"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":"Stream decoding of type DCTDecode has not been implemented.","Status":0}
+{"PdfName":"__issue4926.pdf","Errs":[],"ErrCount":0,"FailedPages":[0,1],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__issue5592.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue5644.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue5726.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"__issue5752.pdf","Errs":null,"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":"Stream decoding of type DCTDecode has not been implemented.","Status":0}
+{"PdfName":"__issue5752.pdf","Errs":[],"ErrCount":0,"FailedPages":[0,1],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__issue5909_original.pdf","Errs":["Error during crossref parsing: Unable to find startxref token."],"ErrCount":1,"FailedPages":[0,1],"Failure":false,"FailureMsg":null,"Status":2}
-{"PdfName":"__issue5939.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
+{"PdfName":"__issue5939.pdf","Errs":[],"ErrCount":0,"FailedPages":[2],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__issue6066.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue6071.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue6117.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
@@ -146,14 +146,14 @@
 {"PdfName":"__issue6549.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue6707.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue6737.pdf","Errs":[],"ErrCount":0,"FailedPages":[6],"Failure":false,"FailureMsg":null,"Status":2}
-{"PdfName":"__issue7303.pdf","Errs":null,"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":"Stream decoding of type DCTDecode has not been implemented.","Status":0}
+{"PdfName":"__issue7303.pdf","Errs":["Error during crossref parsing: Invalid token found at xref offset: Unknown"],"ErrCount":1,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__issue7308.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue7828.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue8047.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue8078.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__issue8117.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"__issue8169.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
-{"PdfName":"__issue818.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
+{"PdfName":"__issue8169.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
+{"PdfName":"__issue818.pdf","Errs":[],"ErrCount":0,"FailedPages":[1],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__issue8182.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue8330.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue8380.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
@@ -161,15 +161,15 @@
 {"PdfName":"__issue8614.pdf","Errs":["Error during crossref parsing: XRef offset larger than document size, 2161985 (976910 size)","Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length.","Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length."],"ErrCount":5,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue8895.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue9129.pdf","Errs":["Error during crossref parsing: Invalid token found at xref offset: Unknown"],"ErrCount":1,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"__issue919.pdf","Errs":[],"ErrCount":0,"FailedPages":[6],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"__issue919.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue9195.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue9285.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__bug1393476.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__bug1425312.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__bug1443140.pdf","Errs":["Incorrect operand count for Td, got 3, expected 2.","Bad decimal found in content stream: .","Incorrect operand count for Td, got 3, expected 2.","Bad decimal found in content stream: .","Incorrect operand count for Tf, got 3, expected 2.","Bad decimal found in content stream: .","Incorrect operand count for Tf, got 3, expected 2.","Bad decimal found in content stream: .","Incorrect operand count for Td, got 3, expected 2.","Bad decimal found in content stream: .","Incorrect operand count for Tm, got 5, expected 6."],"ErrCount":19795,"FailedPages":[3],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__bug766138.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"__bug808084.pdf","Errs":["Unknown token encountered parsing nested item:  initializer expression (","Unknown token encountered parsing nested item:  expression (revision 4) ","Unknown token encountered parsing nested item:  Jaakko J?rvi, Bjarne Str","Unknown token encountered parsing nested item:  J?rvi, Bjarne Stroustrup","Unknown token encountered parsing nested item:  Bjarne Stroustrup, and G","Unknown token encountered parsing nested item:  Stroustrup, and Gabriel ","Unknown token encountered parsing nested item:  and Gabriel Dos Reis /Su","Unknown token encountered parsing nested item:  Gabriel Dos Reis /Subjec","Unknown token encountered parsing nested item:  Dos Reis /Subject (???) ","Unknown token encountered parsing nested item:  Reis /Subject (???) /Key","Pdf dictionary was malformed, expected PdfName for key, got StringObj"],"ErrCount":18,"FailedPages":[2,3,6],"Failure":false,"FailureMsg":null,"Status":2}
-{"PdfName":"__issue9462.pdf","Errs":["Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length.","XRef offset for 341 0 R was not valid: Mismatched token, found Unknown, expected NumericObj: ??|??\u00600?\u00071???a??\u0017L?\u0017\u0060?F\u0003r"],"ErrCount":3,"FailedPages":[2],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"__bug808084.pdf","Errs":["Unknown token encountered parsing nested item:  initializer expression (","Unknown token encountered parsing nested item:  expression (revision 4) ","Unknown token encountered parsing nested item:  Jaakko J?rvi, Bjarne Str","Unknown token encountered parsing nested item:  J?rvi, Bjarne Stroustrup","Unknown token encountered parsing nested item:  Bjarne Stroustrup, and G","Unknown token encountered parsing nested item:  Stroustrup, and Gabriel ","Unknown token encountered parsing nested item:  and Gabriel Dos Reis /Su","Unknown token encountered parsing nested item:  Gabriel Dos Reis /Subjec","Unknown token encountered parsing nested item:  Dos Reis /Subject (???) ","Unknown token encountered parsing nested item:  Reis /Subject (???) /Key","Pdf dictionary was malformed, expected PdfName for key, got StringObj"],"ErrCount":18,"FailedPages":[3],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"__issue9462.pdf","Errs":["Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length.","XRef offset for 341 0 R was not valid: Mismatched token, found Unknown, expected NumericObj: ??|??\u00600?\u00071???a??\u0017L?\u0017\u0060?F\u0003r"],"ErrCount":3,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue9540.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue9552.pdf","Errs":["Error during crossref parsing: Prev entry did not point to xref token."],"ErrCount":1,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue9650.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
@@ -177,15 +177,15 @@
 {"PdfName":"__jbig2_huffman_1.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__JST2007-5.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__kdchart.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
-{"PdfName":"__mao.pdf","Errs":[],"ErrCount":0,"FailedPages":[1,4],"Failure":false,"FailureMsg":null,"Status":2}
-{"PdfName":"__ocs.pdf","Errs":[],"ErrCount":0,"FailedPages":[5],"Failure":false,"FailureMsg":null,"Status":2}
-{"PdfName":"__ohkubo-SS04.pdf","Errs":[],"ErrCount":0,"FailedPages":[0,2,3,4,5],"Failure":false,"FailureMsg":null,"Status":2}
-{"PdfName":"__P020121130574743273239.pdf","Errs":null,"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":"Stream decoding of type DCTDecode has not been implemented.","Status":0}
+{"PdfName":"__mao.pdf","Errs":[],"ErrCount":0,"FailedPages":[4],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"__ocs.pdf","Errs":[],"ErrCount":0,"FailedPages":[0,5],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"__ohkubo-SS04.pdf","Errs":[],"ErrCount":0,"FailedPages":[0,3,4,5],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"__P020121130574743273239.pdf","Errs":[],"ErrCount":0,"FailedPages":[0,1,2,3,4,5,6,7,8,9],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__pal-o47.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__piperine.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__pr4897.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__pr8491.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"__preistabelle.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
+{"PdfName":"__preistabelle.pdf","Errs":[],"ErrCount":0,"FailedPages":[2],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__shavian.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__txt2pdf.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__vesta.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
@@ -214,7 +214,7 @@
 {"PdfName":"annotation-strikeout.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"annotation-text-widget.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__bug865858.pdf","Errs":null,"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":"Stream decoding of type JPXDecode has not been implemented.","Status":0}
-{"PdfName":"__bug878194.pdf","Errs":[],"ErrCount":0,"FailedPages":[1,3],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"__bug878194.pdf","Errs":[],"ErrCount":0,"FailedPages":[3],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__bug887152.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__bug888437.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"__bug889327.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
@@ -281,7 +281,7 @@
 {"PdfName":"__bug921760.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__bug951051.pdf","Errs":null,"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":"PdfLexerPasswordException","Status":1}
 {"PdfName":"__cable.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"__f1040.pdf","Errs":[],"ErrCount":0,"FailedPages":[0,1],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"__f1040.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"bug893730.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"bug894572.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"bug898853.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
@@ -297,7 +297,7 @@
 {"PdfName":"clippath.pdf","Errs":["Error during crossref parsing: Invalid token found at xref offset: Unknown","Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length."],"ErrCount":3,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"cmykjpeg.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"colorkeymask.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"complex_ttf_font.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
+{"PdfName":"complex_ttf_font.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"coons-allflags-withfunction.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"decodeACSuccessive.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"devicen.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
@@ -350,7 +350,7 @@
 {"PdfName":"issue11740_reduced.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue11768_reduced.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue11922_reduced.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"issue11931.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"issue11931.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue12007_reduced.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue12010_reduced.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue12120_reduced.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
@@ -365,7 +365,7 @@
 {"PdfName":"issue12810.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"issue12823.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue12841_reduced.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"issue1350.pdf","Errs":[],"ErrCount":0,"FailedPages":[0,1],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"issue1350.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"issue1453.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue1512r.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue1655r.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
@@ -383,7 +383,7 @@
 {"PdfName":"issue2462.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue2537r.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue269_1.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"issue269_2.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"issue269_2.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue2761.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue2833.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue2840.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
@@ -398,7 +398,7 @@
 {"PdfName":"issue3207r.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue3263r.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue3323.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"__hudsonsurvey.pdf","Errs":[],"ErrCount":0,"FailedPages":[3,4,5,7],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"__hudsonsurvey.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__i9.pdf","Errs":null,"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":"The input data is not a complete block.","Status":0}
 {"PdfName":"__ichiji.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue3405r.pdf","Errs":["Error reading tt font file (7E9ba1WenQuanYiZenHei,Medium): Specified argument was out of the range of valid values."],"ErrCount":1,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
@@ -468,7 +468,7 @@
 {"PdfName":"__issue10491.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue5704.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue5734.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"issue5747.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"issue5747.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue5751.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue5801.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue5804.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
@@ -500,7 +500,7 @@
 {"PdfName":"issue6336.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue6342.pdf","Errs":["Error during crossref parsing: Invalid token found at xref offset: Unknown","Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length.","Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length."],"ErrCount":5,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue6387.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"issue6410.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
+{"PdfName":"issue6410.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"issue6413.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue6541.pdf","Errs":["Error during crossref parsing: Xref offset pointed to object that was not dictionary.","Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length.","Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length.","Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length.","Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length.","Endstream not found at end of stream when parsing indirect object.","Found endstream in contents, using repaired length."],"ErrCount":11,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue6612.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
@@ -514,7 +514,7 @@
 {"PdfName":"issue6931_reduced.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue6961.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue6962.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"issue7014.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
+{"PdfName":"issue7014.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
 {"PdfName":"issue7020.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue7074_reduced.pdf","Errs":["Error reading tt font file (KYOOGT\u002BArial-BoldMT): Index was outside the bounds of the array."],"ErrCount":1,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue7101.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
@@ -524,7 +524,7 @@
 {"PdfName":"issue7339_reduced.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue7403.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue7406.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
-{"PdfName":"issue7426.pdf","Errs":[],"ErrCount":0,"FailedPages":[0],"Failure":false,"FailureMsg":null,"Status":2}
+{"PdfName":"issue7426.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"issue7439.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue10614.pdf","Errs":[],"ErrCount":0,"FailedPages":[],"Failure":false,"FailureMsg":null,"Status":4}
 {"PdfName":"__issue10717.pdf","Errs":[],"ErrCount":0,"FailedPages":[0,1],"Failure":false,"FailureMsg":null,"Status":2}

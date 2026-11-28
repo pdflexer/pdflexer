@@ -269,9 +269,10 @@ public ref struct ContentStreamScanner
             var l = current.Type switch
             {
                 < 256 => 1,
-                < 6553 => 2,
+                < 65536 => 2,
                 _ => 3
             };
+            l = Math.Min(l, allData.Length - current.StartAt);
             return new Unkown_Op<T>(Encoding.ASCII.GetString(allData.Slice(current.StartAt, l)), thisOp.ToArray());
         }
 
@@ -336,10 +337,17 @@ public ref struct ContentStreamScanner
 
         // adjust for end of binary data
         var wsCount = 0;
-        if (data[data.Length - 1] == '\n') { wsCount++; }
-        if (data[data.Length - 2] == '\r') { wsCount++; }
+        if (data.Length - start >= 1 && data[data.Length - 1] == '\n')
+        {
+            wsCount++;
+            if (data.Length - start >= 2 && data[data.Length - 2] == '\r') { wsCount++; }
+        }
+        else if (data.Length - start >= 1 && data[data.Length - 1] == '\r')
+        {
+            wsCount++;
+        }
 
-        return Create(header, data.Slice(start, data.Length - start - wsCount).ToArray());
+        return Create(header, data.Slice(start, Math.Max(0, data.Length - start - wsCount)).ToArray());
 
         InlineImage_Op<T> Create(PdfArray header, byte[] allData) => new InlineImage_Op<T>(header, allData);
     }
@@ -413,8 +421,6 @@ public ref struct ContentStreamScanner
         }
     }
 
-    private const byte lastPlainText = 127;
-    private static byte[] EI = new byte[] { (byte)'E', (byte)'I' };
     private static int AddTwoImageItems(ParsingContext ctx, ReadOnlySpan<byte> data,
         int startAt, Span<ContentItem> items)
     {
@@ -447,102 +453,39 @@ public ref struct ContentStreamScanner
             ctx.Error("Inline image did not contain ID op.");
         }
 
-        var start = scanner.Position + scanner.CurrentLength;
-        var afterID = start;
-        // follow beginstream semantics
-        // if (data.Length > start + 1 && data[start] == '\n') { start++; }
-        // else if (data.Length > start + 2 && data[start] == '\r' && data[start + 1] == '\n')
-        // {
-        //     start += 2;
-        // }
-        // else if (data.Length > start + 1 && CommonUtil.IsWhiteSpace(data[start]))
-        // {
-        //     // this isn't beginstream allowed but seen in inline images
-        //     start++;
-        // }
-        bool requireStartBreak = true;
-    FINDEND:
-        var current = start;
-        while (true)
+        var afterID = scanner.Position + scanner.CurrentLength;
+        var i = InlineImageHelper.FindEndOfImage(ctx, data, afterID);
+        if (i == -1)
         {
-            var i = data[current..].IndexOf(EI);
-            if (i == -1)
+            items[1] = new ContentItem
             {
-                if (requireStartBreak)
-                {
-                    ctx.Error("End of image not found, trying with relaxed rules.");
-                    requireStartBreak = false;
-                    goto FINDEND;
-                }
-                ctx.Error("End of image not found, assuming rest of content is data.");
-
-                items[1] = new ContentItem
-                {
-                    StartAt = afterID,
-                    Length = data.Length - afterID,
-                    Type = 21,
-                };
-                items[2] = new ContentItem
-                {
-                    StartAt = data.Length,
-                    Length = 2,
-                    Type = (int)PdfOperatorType.EI,
-                };
-                return -1;
-            }
-            i += current; // correct for slice offset
-
-            if ((!requireStartBreak || IsStartOfToken(data, i)) && IsEndOfToken(data, i + 1) && NoBinaryData(data, i + 2, 5))
+                StartAt = afterID,
+                Length = data.Length - afterID,
+                Type = 21,
+            };
+            items[2] = new ContentItem
             {
-                // var wsCount = 0;
-                // if (data[i - 1] == '\n') { wsCount++; }
-                // if (data[i - 2] == '\r') { wsCount++; }
-                items[1] = new ContentItem
-                {
-                    StartAt = afterID,
-                    Length = i - afterID,
-                    Type = 21,
-                };
-                items[2] = new ContentItem
-                {
-                    StartAt = i,
-                    Length = 2,
-                    Type = (int)PdfOperatorType.EI,
-                };
-                var e = i + 2;
-                if (e >= data.Length) { return -1; }
-                return i;
-            }
-            current = i + 2;
+                StartAt = data.Length,
+                Length = 2,
+                Type = (int)PdfOperatorType.EI,
+            };
+            return -1;
         }
 
-        bool NoBinaryData(ReadOnlySpan<byte> input, int pos, int length)
+        items[1] = new ContentItem
         {
-            var end = pos + length;
-            if (end > input.Length)
-            {
-                end = input.Length;
-            }
-            for (var i = pos; i < end; i++)
-            {
-                if (input[i] > lastPlainText)
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-        bool IsEndOfToken(ReadOnlySpan<byte> input, int pos)
+            StartAt = afterID,
+            Length = i - afterID,
+            Type = 21,
+        };
+        items[2] = new ContentItem
         {
-            var next = pos + 1;
-            return next >= input.Length || CommonUtil.IsWhiteSpace(input[next]);
-        }
-
-        bool IsStartOfToken(ReadOnlySpan<byte> input, int pos)
-        {
-            var prev = pos - 1;
-            return prev < 0 || CommonUtil.IsWhiteSpace(input[prev]);
-        }
+            StartAt = i,
+            Length = 2,
+            Type = (int)PdfOperatorType.EI,
+        };
+        var e = i + 2;
+        if (e >= data.Length) { return -1; }
+        return i;
     }
 }
