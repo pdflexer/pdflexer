@@ -5,7 +5,6 @@ on:
     tags:
       - "v*.*.*"
 
-
 jobs:
   build:
     runs-on: 'ubuntu-latest'
@@ -35,16 +34,10 @@ jobs:
           ModuleVersion = $justVersion
         }
         Update-ModuleManifest @Params
-        # $env:PSModulePath = "$pwd/.psm"
+        $env:PSModulePath = "$pwd/.psm"
         # Publish-Module -Name PdfLexer -NuGetApiKey ${{ secrets.PSG_API_KEY }}
-
-    - name: NuGet login (OIDC → temp API key)
-      uses: NuGet/login@v1
-      id: login
-      with:
-        user: ${{ secrets.NUGET_USER }}
     - name: 'Push Packages'
-      run: dotnet nuget push src/**/Release/*.nupkg --api-key --api-key ${{steps.login.outputs.NUGET_API_KEY}} --source https://api.nuget.org/v3/index.json --skip-duplicate
+      run: dotnet nuget push src/**/Release/*.nupkg --api-key ${{ secrets.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
     - name: 'Create Release'
       uses: softprops/action-gh-release@v1
       with:
