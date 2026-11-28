@@ -1,4 +1,5 @@
-﻿using System.Numerics;
+﻿using PdfLexer.Content;
+using System.Numerics;
 using System.Text;
 
 namespace PdfLexer.Lexing;
@@ -57,8 +58,6 @@ public ref struct ContentScanner
 
         return CurrentOperator;
     }
-    private const byte lastPlainText = 127;
-    private static byte[] EI = new byte[] { (byte)'E', (byte)'I' };
 
     public void SkipCurrent()
     {
@@ -187,7 +186,8 @@ public ref struct ContentScanner
             }
         }
 
-        var start = Scanner.Position + Scanner.CurrentLength;
+        var afterID = Scanner.Position + Scanner.CurrentLength;
+        var start = afterID;
         // follow beginstream semantics
         if (Data.Length > start + 1 && Data[start] == '\n') { start++; }
         else if (Data.Length > start + 2 && Data[start] == '\r' && Data[start + 1] == '\n')
@@ -197,69 +197,38 @@ public ref struct ContentScanner
             // this isn't beginstream allowed but seen in inline images
             start++;
         }
-        var current = start;
-        while (true)
-        {
-            var i = Data[current..].IndexOf(EI);
-            if (i == -1)
-            {
-                _ctx.Error("End of image not found, assuming rest of content is data.");
-                // to allow GetCurrentData() to work
-                Operands.Clear();
-                Operands.Add(new OperandInfo { Type = PdfTokenType.Unknown, StartAt = sp, Length = Data.Length - sp });
-                // CurrentOperator = PdfOperatorType.EI;
-                // get skipCurrent to work
-                Scanner.Position = Data.Length;
-                Scanner.CurrentLength = 0;
-                return justSkip ? null! : new InlineImage_Op<T>(header, Data.Slice(start).ToArray());
-            }
-            i += current; // correct for slice offset
 
-            if (IsStartOfToken(Data, i) && IsEndOfToken(Data, i + 1) && NoBinaryData(Data, i + 2, 5))
-            {
-                var wsCount = 0;
-                if (Data[i - 1] == '\n') { wsCount++; }
-                if (Data[i - 2] == '\r') { wsCount++; }
-                // to allow GetCurrentData() to work
-                Operands.Clear();
-                Operands.Add(new OperandInfo { Type = PdfTokenType.Unknown, StartAt = sp, Length = i - sp + 2 }); //+2 for EI
-                // CurrentOperator = PdfOperatorType.EI;
-                // get skipCurrent to work
-                Scanner.Position = i;
-                Scanner.CurrentLength = 2;
-                return justSkip ? null! : new InlineImage_Op<T>(header, Data.Slice(start, i - start - wsCount).ToArray());
-            }
-            current = i + 2;
+        var eiPos = InlineImageHelper.FindEndOfImage(_ctx, Data, afterID);
+        if (eiPos == -1)
+        {
+            // to allow GetCurrentData() to work
+            Operands.Clear();
+            Operands.Add(new OperandInfo { Type = PdfTokenType.Unknown, StartAt = sp, Length = Data.Length - sp });
+            // CurrentOperator = PdfOperatorType.EI;
+            // get skipCurrent to work
+            Scanner.Position = Data.Length;
+            Scanner.CurrentLength = 0;
+            return justSkip ? null! : new InlineImage_Op<T>(header, Data.Slice(start).ToArray());
         }
 
-        bool NoBinaryData(ReadOnlySpan<byte> input, int pos, int length)
+        var wsCount = 0;
+        if (eiPos - start >= 1 && Data[eiPos - 1] == '\n')
         {
-            var end = pos + length;
-            if (end > input.Length)
-            {
-                end = input.Length;
-            }
-            for (var i = pos; i < end; i++)
-            {
-                if (input[i] > lastPlainText)
-                {
-                    return false;
-                }
-            }
-
-            return true;
+            wsCount++;
+            if (eiPos - start >= 2 && Data[eiPos - 2] == '\r') { wsCount++; }
         }
-        bool IsEndOfToken(ReadOnlySpan<byte> input, int pos)
+        else if (eiPos - start >= 1 && Data[eiPos - 1] == '\r')
         {
-            var next = pos + 1;
-            return next >= input.Length || CommonUtil.IsWhiteSpace(input[next]);
+            wsCount++;
         }
-
-        bool IsStartOfToken(ReadOnlySpan<byte> input, int pos)
-        {
-            var prev = pos - 1;
-            return prev < 0 || CommonUtil.IsWhiteSpace(input[prev]);
-        }
+        // to allow GetCurrentData() to work
+        Operands.Clear();
+        Operands.Add(new OperandInfo { Type = PdfTokenType.Unknown, StartAt = sp, Length = eiPos - sp + 2 }); //+2 for EI
+        // CurrentOperator = PdfOperatorType.EI;
+        // get skipCurrent to work
+        Scanner.Position = eiPos;
+        Scanner.CurrentLength = 2;
+        return justSkip ? null! : new InlineImage_Op<T>(header, Data.Slice(start, Math.Max(0, eiPos - start - wsCount)).ToArray());
     }
 
     public ReadOnlySpan<byte> GetCurrentData()
