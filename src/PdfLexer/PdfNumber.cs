@@ -163,13 +163,12 @@ public class PdfIntNumber : PdfNumber, IEquatable<PdfIntNumber>
 
     public override bool Equals(object? obj)
     {
-        if (obj == null) { return false; }
-        return obj is PdfIntNumber num && Value.Equals(num?.Value);
+        return obj is PdfIntNumber num && Value.Equals(num.Value);
     }
 
     public virtual bool Equals(PdfIntNumber? other)
     {
-        return Value.Equals(other?.Value);
+        return other is not null && Value.Equals(other.Value);
     }
 
     public override int GetHashCode()
@@ -210,13 +209,12 @@ public class PdfLongNumber : PdfNumber, IEquatable<PdfLongNumber>
     public override PdfNumberType NumberType => PdfNumberType.Long;
     public override bool Equals(object? obj)
     {
-        if (obj == null) { return false; }
-        return obj is PdfLongNumber num && Value.Equals(num?.Value);
+        return obj is PdfLongNumber num && Value.Equals(num.Value);
     }
 
     public virtual bool Equals(PdfLongNumber? other)
     {
-        return Value.Equals(other?.Value);
+        return other is not null && Value.Equals(other.Value);
     }
 
     public override int GetHashCode()
@@ -257,13 +255,12 @@ public class PdfDoubleNumber : PdfNumber, IEquatable<PdfDoubleNumber>
     public override PdfNumberType NumberType => PdfNumberType.Double;
     public override bool Equals(object? obj)
     {
-        if (obj == null) { return false; }
-        return obj is PdfLongNumber num && Value.Equals(num?.Value);
+        return obj is PdfDoubleNumber num && Value.Equals(num.Value);
     }
 
     public virtual bool Equals(PdfDoubleNumber? other)
     {
-        return Value.Equals(other?.Value);
+        return other is not null && Value.Equals(other.Value);
     }
 
     public override int GetHashCode()
@@ -305,13 +302,12 @@ public class PdfDecimalNumber : PdfNumber, IEquatable<PdfDecimalNumber>
 
     public override bool Equals(object? obj)
     {
-        if (obj == null) { return false; }
-        return obj is PdfLongNumber num && Value.Equals(num?.Value);
+        return obj is PdfDecimalNumber num && Value.Equals(num.Value);
     }
 
     public virtual bool Equals(PdfDecimalNumber? other)
     {
-        return Value.Equals(other?.Value);
+        return other is not null && Value.Equals(other.Value);
     }
 
     public override int GetHashCode()

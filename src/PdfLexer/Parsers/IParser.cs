@@ -57,11 +57,16 @@ internal abstract class Parser<T> : IParser<T> where T : IPdfObject
 
         var len = (int)sequence.Length;
         var buffer = ArrayPool<byte>.Shared.Rent(len);
-        sequence.CopyTo(buffer);
-        Span<byte> buff = buffer;
-        var result = Parse(buff.Slice(0,len));
-        ArrayPool<byte>.Shared.Return(buffer);
-        return result;
+        try
+        {
+            sequence.CopyTo(buffer);
+            Span<byte> buff = buffer;
+            return Parse(buff.Slice(0, len));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     public virtual T Parse(in ReadOnlySequence<byte> sequence, long start, int length) =>

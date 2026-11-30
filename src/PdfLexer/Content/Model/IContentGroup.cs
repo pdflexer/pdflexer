@@ -162,7 +162,9 @@ internal interface ISinglePartCopy<T> : IContentItem<T> where T : struct, IFloat
         {
             CTM = transformation * GraphicsState.CTM,
             Clipping = GraphicsState.Clipping == null ? null :
-                GraphicsState.Clipping.Select(x => { var c = x.ShallowClone(); c.TM = transformation * c.TM; return c; }).ToList()
+                GraphicsState.Clipping.Select(x => { var c = x.ShallowClone(); c.TM = transformation * c.TM; return c; }).ToList(),
+            ExtDict = GraphicsState.ExtDict == null ? null :
+                GraphicsState.ExtDict with { CTM = transformation * GraphicsState.ExtDict.CTM }
         };
     }
 
@@ -172,7 +174,9 @@ internal interface ISinglePartCopy<T> : IContentItem<T> where T : struct, IFloat
         {
             CTM = GraphicsState.CTM * transformation,
             Clipping = GraphicsState.Clipping == null ? null :
-                GraphicsState.Clipping.Select(x => { var c = x.ShallowClone(); c.TM = c.TM * transformation; return c; }).ToList()
+                GraphicsState.Clipping.Select(x => { var c = x.ShallowClone(); c.TM = c.TM * transformation; return c; }).ToList(),
+            ExtDict = GraphicsState.ExtDict == null ? null :
+                GraphicsState.ExtDict with { CTM = GraphicsState.ExtDict.CTM * transformation }
         };
     }
 

@@ -123,7 +123,7 @@ public class XRefEntry
         catch (PdfLexerException e)
         {
             ctx.Error($"XRef offset for {Reference} was not valid: " + e.Message);
-            if (!StructuralRepairs.TryRepairXRef(ctx, this, out var repaired))
+            if (Type == XRefType.Compressed || !StructuralRepairs.TryRepairXRef(ctx, this, out var repaired))
             {
                 return PdfNull.Value;
             }
@@ -151,8 +151,9 @@ public class XRefEntry
         catch (PdfLexerException e)
         {
             ctx.Error($"XRef offset for {Reference} was not valid: " + e.Message);
-            if (!StructuralRepairs.TryRepairXRef(ctx, this, out var repaired))
+            if (Type == XRefType.Compressed || !StructuralRepairs.TryRepairXRef(ctx, this, out var repaired))
             {
+                destination.SerializeObject(PdfNull.Value);
                 return; // will be null;
             }
             ctx.Error("XRef offset repairs to " + repaired.Offset);

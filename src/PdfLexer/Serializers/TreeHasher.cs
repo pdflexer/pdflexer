@@ -1,10 +1,13 @@
-﻿namespace PdfLexer.Serializers;
+﻿using System.Buffers.Binary;
+using System.Security.Cryptography;
 
-internal class TreeHasher
+namespace PdfLexer.Serializers;
+
+internal class TreeHasher : IDisposable
 {
     private readonly Serializers Serializers;
     private readonly RefTracker Tracker;
-    private readonly MemoryStream Stream = new();
+    private readonly Sha256HashingStream Stream = new();
     private readonly List<PdfIndirectRef> Objs = new();
 
     public TreeHasher()
@@ -13,15 +16,15 @@ internal class TreeHasher
         Tracker = new RefTracker();
     }
 
+    public void Dispose() => Stream.Dispose();
+
 
     public int GetQuickHash(IPdfObject obj)
     {
         var o = obj.Resolve();
-        Stream.SetLength(0);
-        Stream.Position = 0;
+        Stream.Reset();
         Serializers.SerializeObject(Stream, o, (s, x) => { });
-        var hasher = new PdfStreamHash(Stream);
-        return hasher.Hash;
+        return Stream.ComputeHash().Hash;
     }
 
     public PdfStreamHash GetHash(IPdfObject obj)
@@ -43,8 +46,7 @@ internal class TreeHasher
           }, true);
 
 
-        Stream.SetLength(0);
-        Stream.Position = 0;
+        Stream.Reset();
         foreach (var item in Objs.OrderBy(x => x.Reference.ObjectNumber))
         {
             Serializers.SerializeObject(Stream, item.GetObject(), (s) =>
@@ -57,124 +59,116 @@ internal class TreeHasher
             });
         }
 
-        return new PdfStreamHash(Stream);
+        return Stream.ComputeHash();
+    }
+}
+
+internal sealed class Sha256HashingStream : Stream
+{
+    private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+    private readonly byte[] _oneByte = new byte[1];
+    public long ByteLength { get; private set; }
+
+    public override bool CanRead => false;
+    public override bool CanSeek => false;
+    public override bool CanWrite => true;
+    public override long Length => ByteLength;
+    public override long Position
+    {
+        get => ByteLength;
+        set => throw new NotSupportedException();
+    }
+
+    public void Reset()
+    {
+        if (ByteLength > 0)
+        {
+            Span<byte> scratch = stackalloc byte[32];
+            _hash.GetHashAndReset(scratch);
+            ByteLength = 0;
+        }
+    }
+
+    public PdfStreamHash ComputeHash()
+    {
+        Span<byte> digest = stackalloc byte[32];
+        _hash.GetHashAndReset(digest);
+        long len = ByteLength;
+        ByteLength = 0;
+        return new PdfStreamHash(
+            len,
+            BinaryPrimitives.ReadUInt64LittleEndian(digest.Slice(0, 8)),
+            BinaryPrimitives.ReadUInt64LittleEndian(digest.Slice(8, 8)),
+            BinaryPrimitives.ReadUInt64LittleEndian(digest.Slice(16, 8)),
+            BinaryPrimitives.ReadUInt64LittleEndian(digest.Slice(24, 8)));
+    }
+
+    public override void Flush() { }
+    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override void Write(byte[] buffer, int offset, int count)
+    {
+        _hash.AppendData(buffer, offset, count);
+        ByteLength += count;
+    }
+
+    public override void Write(ReadOnlySpan<byte> buffer)
+    {
+        _hash.AppendData(buffer);
+        ByteLength += buffer.Length;
+    }
+
+    public override void WriteByte(byte value)
+    {
+        _oneByte[0] = value;
+        _hash.AppendData(_oneByte, 0, 1);
+        ByteLength++;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _hash.Dispose();
+        }
+        base.Dispose(disposing);
     }
 }
 
 class FNVStreamComparison : IEqualityComparer<PdfStreamHash>
 {
-    public bool Equals(PdfStreamHash x, PdfStreamHash y)
-    {
-        if (x.Stream.Length != y.Stream.Length)
-        {
-            return false;
-        }
-        if (Object.ReferenceEquals(x.Stream, y.Stream)) { return true; }
+    public bool Equals(PdfStreamHash x, PdfStreamHash y) => x.Equals(y);
 
-        x.Stream.Seek(0, SeekOrigin.Begin);
-        y.Stream.Seek(0, SeekOrigin.Begin);
-
-        for (var i = 0; i < x.Stream.Length; i++)
-        {
-            var a = x.Stream.ReadByte();
-            var b = y.Stream.ReadByte();
-            if (a != b)
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    public int GetHashCode(PdfStreamHash obj) => obj.Hash;
+    public int GetHashCode(PdfStreamHash obj) => obj.GetHashCode();
 
     public static FNVStreamComparison Default = new FNVStreamComparison();
 }
 
-struct PdfStreamHash
+readonly struct PdfStreamHash : IEquatable<PdfStreamHash>
 {
-    public PdfStreamHash(Stream stream)
+    public PdfStreamHash(long byteLength, ulong h0, ulong h1, ulong h2, ulong h3)
     {
-        Stream = stream;
-        Stream.Seek(0, SeekOrigin.Begin);
-        var hash = FnvHash.Create();
-        int val;
-        while ((val = Stream.ReadByte()) != -1)
-        {
-            hash.Combine((byte)val);
-        }
-        Hash = hash.HashCode;
-    }
-    public Stream Stream { get; internal set; }
-    public int Hash { get; }
-
-    public override bool Equals([NotNullWhen(true)] object? obj)
-    {
-        if (obj == null) return false;
-        if (obj is PdfStreamHash hash)
-        {
-            if (hash.Hash != Hash) return false;
-            return FNVStreamComparison.Default.Equals(hash, this);
-        }
-        return false;
+        ByteLength = byteLength;
+        H0 = h0;
+        H1 = h1;
+        H2 = h2;
+        H3 = h3;
     }
 
-    public override int GetHashCode() => Hash;
-}
+    public long ByteLength { get; }
+    public ulong H0 { get; }
+    public ulong H1 { get; }
+    public ulong H2 { get; }
+    public ulong H3 { get; }
 
-/// <summary>
-/// A hash combiner that is implemented with the Fowler/Noll/Vo algorithm (FNV-1a). This is a mutable struct for performance reasons.
-/// </summary>
-struct FnvHash
-{
-    /// <summary>
-    /// The starting point of the FNV hash.
-    /// </summary>
-    public const int Offset = unchecked((int)2166136261);
+    public int Hash => GetHashCode();
 
-    /// <summary>
-    /// The prime number used to compute the FNV hash.
-    /// </summary>
-    private const int Prime = 16777619;
+    public bool Equals(PdfStreamHash other) =>
+        ByteLength == other.ByteLength && H0 == other.H0 && H1 == other.H1 && H2 == other.H2 && H3 == other.H3;
 
-    /// <summary>
-    /// Gets the current result of the hash function.
-    /// </summary>
-    public int HashCode { get; private set; }
+    public override bool Equals([NotNullWhen(true)] object? obj) => obj is PdfStreamHash other && Equals(other);
 
-    /// <summary>
-    /// Creates a new FNV hash initialized to <see cref="Offset"/>.
-    /// </summary>
-    public static FnvHash Create()
-    {
-        var result = new FnvHash();
-        result.HashCode = Offset;
-        return result;
-    }
-
-    /// <summary>
-    /// Adds the specified byte to the hash.
-    /// </summary>
-    /// <param name="data">The byte to hash.</param>
-    public void Combine(byte data)
-    {
-        unchecked
-        {
-            HashCode ^= data;
-            HashCode *= Prime;
-        }
-    }
-
-    /// <summary>
-    /// Adds the specified integer to this hash, in little-endian order.
-    /// </summary>
-    /// <param name="data">The integer to hash.</param>
-    public void Combine(int data)
-    {
-        Combine(unchecked((byte)data));
-        Combine(unchecked((byte)(data >> 8)));
-        Combine(unchecked((byte)(data >> 16)));
-        Combine(unchecked((byte)(data >> 24)));
-    }
+    public override int GetHashCode() => HashCode.Combine(ByteLength, H0, H1);
 }

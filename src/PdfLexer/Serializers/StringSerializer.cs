@@ -18,14 +18,21 @@ internal class StringSerializer : ISerializer<PdfString>
     // TODO open up support for writing raw bytes for specific use cases
     public void WriteToStream(PdfString obj, Stream stream)
     {
-        if (obj.Value == null)
+        if (obj.Value == null && obj.RawBytes == null)
         {
             return;
         }
-        var buffer = ArrayPool<byte>.Shared.Rent(obj.Value.Length * 8 + 16); // overkill find better solution
-        var i = GetBytes(obj, buffer);
-        stream.Write(buffer, 0, i);
-        ArrayPool<byte>.Shared.Return(buffer);
+        int len = Math.Max(obj.Value?.Length ?? 0, obj.RawBytes?.Length ?? 0);
+        var buffer = ArrayPool<byte>.Shared.Rent(len * 8 + 16); // overkill find better solution
+        try
+        {
+            var i = GetBytesInternal(obj, buffer);
+            stream.Write(buffer, 0, i);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     public void WriteToStream(PdfTextEncodingType encoding, PdfStringType type, string value, Stream stream)
@@ -35,17 +42,29 @@ internal class StringSerializer : ISerializer<PdfString>
             return;
         }
         var buffer = ArrayPool<byte>.Shared.Rent((value.Length) * 8 + 16); // overkill find better solution
-        var i = GetBytes(encoding, type, value, buffer);
-        stream.Write(buffer, 0, i);
-        ArrayPool<byte>.Shared.Return(buffer);
+        try
+        {
+            var i = GetBytes(encoding, type, value, buffer);
+            stream.Write(buffer, 0, i);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     public static void WriteToStream(ReadOnlySpan<byte> data, Stream stream)
     {
         var buffer = ArrayPool<byte>.Shared.Rent((data.Length) * 8 + 16); // overkill find better solution
-        var i = ConvertLiteralBytes(data, buffer, true);
-        stream.Write(buffer, 0, i);
-        ArrayPool<byte>.Shared.Return(buffer);
+        try
+        {
+            var i = ConvertLiteralBytes(data, buffer, true);
+            stream.Write(buffer, 0, i);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     [Obsolete]
@@ -128,37 +147,51 @@ internal class StringSerializer : ISerializer<PdfString>
         return ri;
     }
 
-    public int GetBytes(PdfString obj, Span<byte> data)
+    public int GetBytes(PdfString obj, Span<byte> data) => GetBytesInternal(obj, data);
+
+    internal static int GetBytesInternal(PdfString obj, Span<byte> data)
     {
-        // TODO perf analysis
-        var rented = ArrayPool<byte>.Shared.Rent(data.Length); // todo clean up... don't need this much
-        Span<byte> existing = rented;
-        if (obj.Encoding == PdfTextEncodingType.UTF16BE)
+        if (obj.RawBytes != null)
         {
-            existing[0] = 0xFE;
-            existing[1] = 0xFF;
-            var count = Encoding.BigEndianUnicode.GetBytes(obj.Value, existing.Slice(2));
-            existing = existing.Slice(0, count + 2);
-        }
-        else
-        {
-            // TODO real pdf doc encoding
-            // TODO encoding guessing / calculation
-            var count = Iso88591.GetBytes(obj.Value, existing);
-            existing = existing.Slice(0, count);
+            if (obj.StringType == PdfStringType.Hex)
+            {
+                return ConvertHexBytes(obj.RawBytes, data);
+            }
+            return ConvertLiteralBytes(obj.RawBytes, data, obj.Encoding != PdfTextEncodingType.UTF16BE);
         }
 
-        if (obj.StringType == PdfStringType.Hex)
+        // TODO perf analysis
+        var rented = ArrayPool<byte>.Shared.Rent(data.Length); // todo clean up... don't need this much
+        try
         {
-            var val = ConvertHexBytes(existing, data);
-            ArrayPool<byte>.Shared.Return(rented);
-            return val;
+            Span<byte> existing = rented;
+            if (obj.Encoding == PdfTextEncodingType.UTF16BE)
+            {
+                existing[0] = 0xFE;
+                existing[1] = 0xFF;
+                var count = Encoding.BigEndianUnicode.GetBytes(obj.Value, existing.Slice(2));
+                existing = existing.Slice(0, count + 2);
+            }
+            else
+            {
+                // TODO real pdf doc encoding
+                // TODO encoding guessing / calculation
+                var count = Iso88591.GetBytes(obj.Value, existing);
+                existing = existing.Slice(0, count);
+            }
+
+            if (obj.StringType == PdfStringType.Hex)
+            {
+                return ConvertHexBytes(existing, data);
+            }
+            else
+            {
+                return ConvertLiteralBytes(existing, data, obj.Encoding != PdfTextEncodingType.UTF16BE);
+            }
         }
-        else
+        finally
         {
-            var val = ConvertLiteralBytes(existing, data, obj.Encoding != PdfTextEncodingType.UTF16BE);
             ArrayPool<byte>.Shared.Return(rented);
-            return val;
         }
     }
 
@@ -166,33 +199,36 @@ internal class StringSerializer : ISerializer<PdfString>
     {
         // TODO perf analysis
         var rented = ArrayPool<byte>.Shared.Rent(data.Length); // todo clean up... don't need this much
-        Span<byte> existing = rented;
-        if (encoding == PdfTextEncodingType.UTF16BE)
+        try
         {
-            existing[0] = 0xFE;
-            existing[1] = 0xFF;
-            var count = Encoding.BigEndianUnicode.GetBytes(value, existing.Slice(2));
-            existing = existing.Slice(0, count + 2);
-        }
-        else
-        {
-            // TODO real pdf doc encoding
-            // TODO encoding guessing / calculation
-            var count = Iso88591.GetBytes(value, existing);
-            existing = existing.Slice(0, count);
-        }
+            Span<byte> existing = rented;
+            if (encoding == PdfTextEncodingType.UTF16BE)
+            {
+                existing[0] = 0xFE;
+                existing[1] = 0xFF;
+                var count = Encoding.BigEndianUnicode.GetBytes(value, existing.Slice(2));
+                existing = existing.Slice(0, count + 2);
+            }
+            else
+            {
+                // TODO real pdf doc encoding
+                // TODO encoding guessing / calculation
+                var count = Iso88591.GetBytes(value, existing);
+                existing = existing.Slice(0, count);
+            }
 
-        if (type == PdfStringType.Hex)
-        {
-            var val = ConvertHexBytes(existing, data);
-            ArrayPool<byte>.Shared.Return(rented);
-            return val;
+            if (type == PdfStringType.Hex)
+            {
+                return ConvertHexBytes(existing, data);
+            }
+            else
+            {
+                return ConvertLiteralBytes(existing, data, encoding != PdfTextEncodingType.UTF16BE);
+            }
         }
-        else
+        finally
         {
-            var val = ConvertLiteralBytes(existing, data, encoding != PdfTextEncodingType.UTF16BE);
             ArrayPool<byte>.Shared.Return(rented);
-            return val;
         }
     }
 

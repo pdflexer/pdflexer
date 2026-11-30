@@ -33,23 +33,30 @@ public ref struct SinglePassRedactor
         Page.Resources[PdfName.XObject] = xobj;
 
         var main = new TextScanner(Ctx, Page, false, false);
-        var mc = RunSingleStream(main, shouldRedact);
-        Page.NativeObject[PdfName.Contents] = PdfIndirectRef.Create(new PdfStream(mc));
-        if (main.FormsRead == null) { return Page; }
-
-        foreach (var form in main.FormsRead)
+        try
         {
-            if (!main.Scanner.TryGetForm(form.Key, out var str))
+            var mc = RunSingleStream(ref main, shouldRedact);
+            Page.NativeObject[PdfName.Contents] = PdfIndirectRef.Create(new PdfStream(mc));
+            if (main.FormsRead == null) { return Page; }
+
+            foreach (var form in main.FormsRead)
             {
-                continue;
+                if (!main.Scanner.TryGetForm(form.Key, out var str))
+                {
+                    continue;
+                }
+                foreach (var item in form.Value)
+                {
+                    str = RunForm(str, item, shouldRedact, 1);
+                }
+                xobj[form.Key] = PdfIndirectRef.Create(str);
             }
-            foreach (var item in form.Value)
-            {
-                str = RunForm(str, item, shouldRedact, 1);
-            }
-            xobj[form.Key] = PdfIndirectRef.Create(str);
+            return Page;
         }
-        return Page;
+        finally
+        {
+            main.Dispose();
+        }
     }
 
     private PdfStream RunForm(PdfStream str, GfxState<double> state, Func<CharInfo, bool> shouldRedact, int depth)
@@ -66,26 +73,33 @@ public ref struct SinglePassRedactor
         res[PdfName.XObject] = xobj;
 
         var fr = new TextScanner(Ctx, Page, str, state, false);
-        str.Contents = RunSingleStream(fr, shouldRedact);
-        if (fr.FormsRead == null) { return str; }
-
-        foreach (var form in fr.FormsRead)
+        try
         {
-            if (!fr.Scanner.TryGetForm(form.Key, out var currentForm))
+            str.Contents = RunSingleStream(ref fr, shouldRedact);
+            if (fr.FormsRead == null) { return str; }
+
+            foreach (var form in fr.FormsRead)
             {
-                continue;
+                if (!fr.Scanner.TryGetForm(form.Key, out var currentForm))
+                {
+                    continue;
+                }
+                var cf = currentForm.CloneShallow();
+                foreach (var item in form.Value)
+                {
+                    cf = RunForm(cf, item, shouldRedact, depth + 1);
+                }
+                xobj[form.Key] = PdfIndirectRef.Create(cf);
             }
-            var cf = currentForm.CloneShallow();
-            foreach (var item in form.Value)
-            {
-                cf = RunForm(cf, item, shouldRedact, depth + 1);
-            }
-            xobj[form.Key] = PdfIndirectRef.Create(cf);
+            return str;
         }
-        return str;
+        finally
+        {
+            fr.Dispose();
+        }
     }
 
-    private PdfStreamContents RunSingleStream(TextScanner text, Func<CharInfo, bool> shouldRedact)
+    private PdfStreamContents RunSingleStream(ref TextScanner text, Func<CharInfo, bool> shouldRedact)
     {
         // info for last statement, only set if a character triggered
         // redaction during it
@@ -152,7 +166,7 @@ public ref struct SinglePassRedactor
                             Stream = text.Scanner.CurrentStreamId
                         }))
                     {
-                        SetStatementForRedaction(text);
+                        SetStatementForRedaction(ref text);
                         break;
                     }
                 }
@@ -167,7 +181,7 @@ public ref struct SinglePassRedactor
                 Stream = text.Scanner.CurrentStreamId
             }))
             {
-                SetStatementForRedaction(text);
+                SetStatementForRedaction(ref text);
             }
 
             if (!redactCurrent)
@@ -198,7 +212,7 @@ public ref struct SinglePassRedactor
                 return str.Complete();
             }
 
-            void SetStatementForRedaction(TextScanner txt)
+            void SetStatementForRedaction(ref TextScanner txt)
             {
                 if (!redactCurrent)
                 {

@@ -943,7 +943,7 @@ public class PdfName : PdfObject, IEquatable<PdfName>
     {
         if (name == null) { return null; }
         // TODO common lookups for above?
-        if (name[0] == '/')
+        if (name.Length > 0 && name[0] == '/')
         {
             return new(name.Substring(1));
         }

@@ -10,7 +10,6 @@ public class StreamingWriter : IDisposable
 {
     private readonly WritingContext _ctx;
     private readonly bool dedup;
-    private readonly bool memoryDedup;
     private readonly bool disposeOnComplete;
     private readonly TreeHasher hasher;
     private readonly Dictionary<PdfStreamHash, PdfIndirectRef> refs;
@@ -25,7 +24,7 @@ public class StreamingWriter : IDisposable
                                // max version is tracked from each page and then added to catalog
         (currentBag, currentBagArray, currentBagRef) = CreateBag();
         dedup = dedupXobj;
-        memoryDedup = inMemoryDedup;
+        _ = inMemoryDedup;
         this.disposeOnComplete = disposeOnComplete;
         if (dedup)
         {
@@ -89,31 +88,10 @@ public class StreamingWriter : IDisposable
         }
     }
 
-    private Stream CopyStream(Stream stream)
-    {
-        if (memoryDedup)
-        {
-            var ms = new MemoryStream((int)stream.Length);
-            stream.Position = 0;
-            stream.CopyTo(ms);
-            ms.Position = 0;
-            return ms;
-        }
-        else
-        {
-            var tempFile = Path.Combine(Path.GetTempPath(), "pdflexer_" + Guid.NewGuid().ToString());
-            var fs = new FileStream(tempFile, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.DeleteOnClose);
-            stream.Position = 0;
-            stream.CopyTo(fs);
-            fs.Seek(0, SeekOrigin.Begin);
-            return fs;
-        }
-    }
-
     private PdfDictionary DedupSingle(PdfDictionary dict)
     {
         var res = dict.CloneShallow();
-        foreach (var (k, v) in res)
+        foreach (var (k, v) in dict)
         {
             DedupSingle(res, k, v);
         }
@@ -140,7 +118,6 @@ public class StreamingWriter : IDisposable
         {
             var ir = _ctx.WriteIndirectObject(vr);
             parent[key] = ir;
-            hash.Stream = CopyStream(hash.Stream);
             refs[hash] = ir;
         }
     }
@@ -157,12 +134,16 @@ public class StreamingWriter : IDisposable
         var catRef = PdfIndirectRef.Create(catalog);
         trailer[PdfName.Root] = catRef;
 
-        // remove page tree specific items
+        // remove page tree & xref stream specific items
+        trailer.Remove(PdfName.Encrypt);
         trailer.Remove(PdfName.DecodeParms);
         trailer.Remove(PdfName.Filter);
         trailer.Remove(PdfName.Length);
         trailer.Remove(PdfName.Prev);
         trailer.Remove(PdfName.XRefStm);
+        trailer.Remove(PdfName.TypeName);
+        trailer.Remove(PdfName.W);
+        trailer.Remove(PdfName.Index);
 
         catalog[PdfName.Pages] = CreateTree();
         _ctx.Complete(trailer);
@@ -253,11 +234,8 @@ public class StreamingWriter : IDisposable
 
     public void Dispose()
     {
-        foreach (var item in refs?.Keys ?? Enumerable.Empty<PdfStreamHash>())
-        {
-            item.Stream.Dispose();
-        }
         refs?.Clear();
+        hasher?.Dispose();
     }
 
 

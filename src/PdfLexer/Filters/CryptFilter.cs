@@ -11,7 +11,12 @@ internal class CryptFilter : IDecoder
     public Stream Decode(Stream stream, PdfDictionary? filterParams)
     {
         var ctx = ParsingContext.Current;
-        return _doc.Decryption.DecryptCryptStream(ctx, ctx.CurrentReference, filterParams, stream);
+        return Decode(stream, filterParams, ctx.CurrentReference, ctx);
+    }
+
+    internal Stream Decode(Stream stream, PdfDictionary? filterParams, ulong objectId, ParsingContext ctx)
+    {
+        return _doc.Decryption.DecryptCryptStream(ctx, objectId, filterParams, stream);
     }
         
     

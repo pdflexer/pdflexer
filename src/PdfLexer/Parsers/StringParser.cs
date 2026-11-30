@@ -41,7 +41,6 @@ internal class StringParser : Parser<PdfString>
 
     private readonly ParsingContext _ctx;
     private readonly Decoder _decoder;
-    private int stringDepth = 0;
     private static byte[] stringLiteralTerms = new byte[]
     {
         (byte) '(', (byte) ')', (byte) '\\', (byte)'\r', (byte)'\n'
@@ -62,10 +61,14 @@ internal class StringParser : Parser<PdfString>
         }
 
         var rented = ArrayPool<byte>.Shared.Rent(buffer.Length);
-
-        var result = Parse(buffer, rented);
-        ArrayPool<byte>.Shared.Return(rented);
-        return result;
+        try
+        {
+            return Parse(buffer, rented);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     public byte[] ParseRaw(ReadOnlySpan<byte> buffer)
@@ -79,11 +82,17 @@ internal class StringParser : Parser<PdfString>
         else
         {
             var rented = ArrayPool<byte>.Shared.Rent(buffer.Length);
-            var l = ConvertBytes(buffer, rented);
-            var result = new byte[l];
-            Array.Copy(rented, result, l);
-            ArrayPool<byte>.Shared.Return(rented);
-            return result;
+            try
+            {
+                var l = ConvertBytes(buffer, rented);
+                var result = new byte[l];
+                Array.Copy(rented, result, l);
+                return result;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
         }
     }
 
@@ -92,34 +101,67 @@ internal class StringParser : Parser<PdfString>
         var length = ConvertBytes(input, output);
 
         byte[]? extraRent = null;
-        ReadOnlySpan<byte> converted = output;
-        if (_ctx.CurrentSource?.IsEncrypted ?? false)
+        try
         {
-            extraRent = ArrayPool<byte>.Shared.Rent(length);
-            converted = _ctx.CurrentSource.Document.Decryption.Decrypt(_ctx, _ctx.CurrentReference, Encryption.CryptoType.Strings, converted.Slice(0, length), extraRent);
-            length = converted.Length;
-        }
+            ReadOnlySpan<byte> converted = output;
+            if (_ctx.CurrentSource?.IsEncrypted ?? false)
+            {
+                extraRent = ArrayPool<byte>.Shared.Rent(length);
+                converted = _ctx.CurrentSource.Document.Decryption.Decrypt(_ctx, _ctx.CurrentReference, Encryption.CryptoType.Strings, converted.Slice(0, length), extraRent);
+                length = converted.Length;
+            }
 
-        var encoding = PdfTextEncodingType.PdfDocument;
-        if (length > 1 && converted[0] == 0xFE && converted[1] == 0xFF)
+            var encoding = PdfTextEncodingType.PdfDocument;
+            if (length > 1 && converted[0] == 0xFE && converted[1] == 0xFF)
+            {
+                encoding = PdfTextEncodingType.UTF16BE;
+                var payload = converted.Slice(2, length - 2);
+                byte[]? rawBytes = NeedsRawBytesUtf16BE(payload) ? converted.Slice(0, length).ToArray() : null;
+                return new PdfString(Encoding.BigEndianUnicode.GetString(payload),
+                    input[0] == '(' ? PdfStringType.Literal : PdfStringType.Hex, encoding, rawBytes);
+            }
+
+            // TODO real PdfDocEncoded decoding
+            var s = Iso88591.GetString(converted.Slice(0, length));
+            return new PdfString(s, input[0] == '(' ? PdfStringType.Literal : PdfStringType.Hex, encoding);
+        }
+        finally
         {
-            encoding = PdfTextEncodingType.UTF16BE;
-            var str = new PdfString(Encoding.BigEndianUnicode.GetString(converted.Slice(2, length - 2)),
-                input[0] == '(' ? PdfStringType.Literal : PdfStringType.Hex, encoding);
             if (extraRent != null)
             {
                 ArrayPool<byte>.Shared.Return(extraRent);
             }
-            return str;
         }
+    }
 
-        // TODO real PdfDocEncoded decoding
-        var s = Iso88591.GetString(converted.Slice(0, length));
-        if (extraRent != null)
+    private static bool NeedsRawBytesUtf16BE(ReadOnlySpan<byte> payload)
+    {
+        if ((payload.Length & 1) != 0)
         {
-            ArrayPool<byte>.Shared.Return(extraRent);
+            return true;
         }
-        return new PdfString(s, input[0] == '(' ? PdfStringType.Literal : PdfStringType.Hex, encoding);
+        for (int i = 0; i < payload.Length; i += 2)
+        {
+            ushort code = (ushort)((payload[i] << 8) | payload[i + 1]);
+            if (code >= 0xD800 && code <= 0xDBFF)
+            {
+                if (i + 2 >= payload.Length)
+                {
+                    return true;
+                }
+                ushort low = (ushort)((payload[i + 2] << 8) | payload[i + 3]);
+                if (low < 0xDC00 || low > 0xDFFF)
+                {
+                    return true;
+                }
+                i += 2;
+            }
+            else if (code >= 0xDC00 && code <= 0xDFFF)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     public int ConvertBytes(ReadOnlySpan<byte> input, Span<byte> buffer)
@@ -138,7 +180,7 @@ internal class StringParser : Parser<PdfString>
 
     private int ConvertHexBytes(ReadOnlySpan<byte> buffer, Span<byte> data)
     {
-        bool completed = true;
+        bool completed = false;
         var di = 0;
         bool isLow = true;
         Span<byte> hexBuffer = stackalloc byte[2];
@@ -169,13 +211,12 @@ internal class StringParser : Parser<PdfString>
             {
                 hexBuffer[1] = b;
 
-                if (!Utf8Parser.TryParse(hexBuffer, out byte value, out int consumed, 'x'))
+                if (!Utf8Parser.TryParse(hexBuffer, out byte value, out int consumed, 'x') || consumed != 2)
                 {
                     _ctx.Error(CommonUtil.DisplayDataError(buffer, i, "Bad hex string data"));
                 }
                 else
                 {
-                    // Debug.Assert(consumed == 2);
                     data[di++] = value;
                 }
             }
@@ -190,13 +231,12 @@ internal class StringParser : Parser<PdfString>
         if (!isLow)
         {
             hexBuffer[1] = (byte)'0';
-            if (!Utf8Parser.TryParse(hexBuffer, out byte v, out int c, 'x'))
+            if (!Utf8Parser.TryParse(hexBuffer, out byte v, out int c, 'x') || c != 2)
             {
                 _ctx.Error(CommonUtil.DisplayDataError(buffer, buffer.Length - 1, "Bad hex string data at end"));
             }
             else
             {
-                Debug.Assert(c == 2);
                 data[di++] = v;
             }
 
@@ -208,6 +248,7 @@ internal class StringParser : Parser<PdfString>
     // TODO this is overly complicated
     private int ConvertLiteralBytes(ReadOnlySpan<byte> buffer, Span<byte> output)
     {
+        int stringDepth = 0;
         Span<byte> data = output;
         var total = 0;
         var pos = 0;
@@ -294,50 +335,33 @@ internal class StringParser : Parser<PdfString>
                                 pos += 1;
                                 break;
                             default:
-                                if (buffer.Length < pos + 3)
+                                buffer.Slice(0, pos).CopyTo(data.Slice(total));
+                                total += pos;
+                                if (b2 >= (byte)'0' && b2 <= (byte)'7')
                                 {
-                                    buffer.Slice(0, pos).CopyTo(data.Slice(total));
-                                    total += pos;
-                                    break;
-                                }
-                                {
-                                    b2 = buffer[pos + 1];
-                                    var b3 = buffer[pos + 2];
-                                    if (b2 < 48 || b2 > 55 || b3 < 48 || b3 > 55)
+                                    int val = b2 - (byte)'0';
+                                    pos += 1;
+                                    if (buffer.Length > pos + 1)
                                     {
-                                        buffer.Slice(0, pos).CopyTo(data.Slice(total));
-                                        total += pos;
-                                        break;
-                                    }
-
-                                    if (buffer.Length > pos + 3)
-                                    {
-                                        byte b4 = buffer[pos + 3];
-                                        if (b4 < 48 || b4 > 55)
+                                        byte b3 = buffer[pos + 1];
+                                        if (b3 >= (byte)'0' && b3 <= (byte)'7')
                                         {
-                                            buffer.Slice(0, pos).CopyTo(data.Slice(total));
-                                            total += pos;
-                                            data[total++] = (byte)(8 * ((int)b2 - 48) + ((int)b3 - 48));
-                                            pos += 2;
-                                            break;
+                                            val = (val << 3) | (b3 - (byte)'0');
+                                            pos += 1;
+                                            if (buffer.Length > pos + 1)
+                                            {
+                                                byte b4 = buffer[pos + 1];
+                                                if (b4 >= (byte)'0' && b4 <= (byte)'7')
+                                                {
+                                                    val = (val << 3) | (b4 - (byte)'0');
+                                                    pos += 1;
+                                                }
+                                            }
                                         }
-
-                                        buffer.Slice(0, pos).CopyTo(data.Slice(total));
-                                        total += pos;
-
-                                        var cc = (64 * ((int)b2 - 48) + 8 * ((int)b3 - 48) + ((int)b4 - 48)) & 0xFF; // 256 max allowed
-                                        data[total++] = (byte)cc;
-                                        pos += 3;
                                     }
-                                    else
-                                    {
-                                        buffer.Slice(0, pos).CopyTo(data.Slice(total));
-                                        total += pos;
-                                        data[total++] = (byte)(8 * ((int)b2 - 48) + ((int)b3 - 48));
-                                        pos += 2;
-                                    }
-                                    break;
+                                    data[total++] = (byte)(val & 0xFF);
                                 }
+                                break;
                         }
                     }
                     else
@@ -423,13 +447,13 @@ internal class StringParser : Parser<PdfString>
         }
         else if (b == (byte)'<')
         {
-            var end = data.IndexOf((byte)'>');
+            var end = data.Slice(i).IndexOf((byte)'>');
             if (end == -1)
             {
                 return false;
             }
 
-            i = end + 1;
+            i = i + end + 1;
             return true;
         }
 
@@ -484,51 +508,53 @@ internal class StringParser : Parser<PdfString>
     {
         i += 1; // (
         var depth = 1;
-        while (true)
+        while (i < data.Length)
         {
             var current = data.Slice(i);
 
             var ie = current.IndexOf((byte)')');
             if (ie == -1) { return false; }
-            var es = 0;
-            while (data[i + ie - es - 1] == (byte)'\\')
-            {
-                es++;
-            }
-            if (es % 2 != 0)
-            {
-                i += ie + 1;
-                continue;
-            }
 
-
+            // Count ALL unescaped '(' in prefix strictly before current[ie]
             var ii = i;
-            current = current.Slice(0, ie);
-        CHECK_OP:
-            var ib = current.IndexOf((byte)'(');
-            if (ib != -1)
+            var prefix = current.Slice(0, ie);
+            while (prefix.Length > 0)
             {
-                es = 0;
-                while (data[ii + ib - es - 1] == (byte)'\\')
+                var ib = prefix.IndexOf((byte)'(');
+                if (ib == -1) { break; }
+                var escOpen = 0;
+                int p = ii + ib - 1;
+                while (p >= 0 && data[p] == (byte)'\\')
                 {
-                    es++;
+                    escOpen++;
+                    p--;
                 }
-                if (es % 2 == 0)
+                if (escOpen % 2 == 0)
                 {
                     depth++;
-                    current = current.Slice(ib + 1);
-                    ii += ib + 1;
-                    goto CHECK_OP;
                 }
-
+                prefix = prefix.Slice(ib + 1);
+                ii += ib + 1;
             }
-            depth--;
-            i += ie + 1;
-            if (depth == 0)
+
+            var es = 0;
+            int cp = i + ie - 1;
+            while (cp >= 0 && data[cp] == (byte)'\\')
             {
-                return true;
+                es++;
+                cp--;
+            }
+            i += ie + 1;
+            if (es % 2 == 0)
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    return true;
+                }
             }
         }
+        return false;
     }
     internal static bool AdvancePastStringLiteral(ref SequenceReader<byte> reader)
     {

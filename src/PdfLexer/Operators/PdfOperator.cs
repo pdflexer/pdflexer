@@ -86,14 +86,25 @@ public partial class PdfOperator
 
     public static PdfOperatorType GetType(ReadOnlySpan<byte> data, int startAt, int length)
     {
+        if (startAt < 0 || length <= 0 || startAt + length > data.Length)
+        {
+            return PdfOperatorType.Unknown;
+        }
         int key = 0;
         var end = startAt + length;
-        var pos = 1;
         CommonUtil.SkipWhiteSpace(data, ref startAt);
-        for (int i = startAt; i < end; i++)
+        var tokenLen = end - startAt;
+        if (tokenLen <= 0 || tokenLen > 3)
         {
-            key |= (data[i] << 8 * (pos - 1));
-            pos++;
+            return PdfOperatorType.Unknown;
+        }
+        for (int i = 0; i < tokenLen; i++)
+        {
+            key |= (data[startAt + i] << 8 * i);
+        }
+        if (key < 30 || (key >= 200 && key <= 203))
+        {
+            return PdfOperatorType.Unknown;
         }
         return (PdfOperatorType)key;
     }
@@ -184,69 +195,11 @@ public partial class PdfOperator
         return val;
     }
 
-    public static void Writedecimal(decimal val, Stream stream)
-    {
-        Span<byte> buffer = stackalloc byte[35];
-        if (!Utf8Formatter.TryFormat(val, buffer, out int bytes))
-        {
-            throw new ApplicationException("TODO: Unable to write decimal: " + val.ToString());
-        }
-        if (buffer.IndexOf((byte)'.') > -1)
-        {
-            for (; bytes > 0; bytes--)
-            {
-                var b = buffer[bytes - 1];
-                if (b != (byte)'0')
-                {
-                    if (b == (byte)'.')
-                    {
-                        bytes--;
-                    }
-                    break;
-                }
-            }
-        }
+    public static void Writedecimal(decimal val, Stream stream) => PdfNumberFormatting.WriteDecimal(val, stream);
 
-        
-        stream.Write(buffer[..bytes]);
-    }
+    public static void Writedouble(double val, Stream stream) => PdfNumberFormatting.WriteDouble(val, stream);
 
-    public static void Writedouble(double val, Stream stream)
-    {
-        Span<byte> buffer = stackalloc byte[35];
-        if (!Utf8Formatter.TryFormat(val, buffer, out int bytes))
-        {
-            throw new ApplicationException("TODO: Unable to write double: " + val.ToString());
-        }
-        if (buffer.IndexOf((byte)'.') > -1)
-        {
-            for (; bytes > 0; bytes--)
-            {
-                var b = buffer[bytes - 1];
-                if (b != (byte)'0')
-                {
-                    if (b == (byte)'.')
-                    {
-                        bytes--;
-                    }
-                    break;
-                }
-            }
-        }
-
-
-        stream.Write(buffer[..bytes]);
-    }
-
-    public static void Writefloat(float val, Stream stream)
-    {
-        Span<byte> buffer = stackalloc byte[35];
-        if (!Utf8Formatter.TryFormat(val, buffer, out int bytes))
-        {
-            throw new ApplicationException("TODO: Unable to write float: " + val.ToString());
-        }
-        stream.Write(buffer[..bytes]);
-    }
+    public static void Writefloat(float val, Stream stream) => PdfNumberFormatting.WriteFloat(val, stream);
 
 
     public static void Writeint(int val, Stream stream)

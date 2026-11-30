@@ -30,7 +30,7 @@ public static class TextExtensions
         float pw = page.MediaBox.Width;
         float ph = page.MediaBox.Height;
 
-        var reader = new SimpleWordScanner(ctx, page, new HashSet<char> { '\n', ' ', '\r', '\t' });
+        using var reader = new SimpleWordScanner(ctx, page, new HashSet<char> { '\n', ' ', '\r', '\t' });
         while (reader.Advance())
         {
             words.Add(reader.GetInfo());

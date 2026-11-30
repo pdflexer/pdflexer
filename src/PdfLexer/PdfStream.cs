@@ -32,6 +32,17 @@ public class PdfStream : PdfObject
         contents.UpdateStreamDictionary(Dictionary);
         streamModified = true;
     }
+
+    internal PdfStream(PdfDictionary dictionary, PdfStreamContents contents, bool modified)
+    {
+        Dictionary = dictionary;
+        _contents = contents;
+        if (modified)
+        {
+            contents.UpdateStreamDictionary(Dictionary);
+        }
+        streamModified = modified;
+    }
     /// <summary>
     /// Dictionary portion of the Stream object.
     /// </summary>
@@ -78,6 +89,7 @@ public abstract class PdfStreamContents
     /// Designates if contents are encrypted
     /// </summary>
     public virtual bool IsEncrypted { get; } = false;
+    internal virtual ulong ObjectId => 0;
     /// <summary>
     /// Reads data of the stream.
     /// </summary>
@@ -162,25 +174,57 @@ public abstract class PdfStreamContents
             return new ArrayContents(DecodedData);
         }
 
-        // TODO make this smarter
-        var size = Math.Min(1_048_000, Length * 15);
-        var rented = ArrayPool<byte>.Shared.Rent(size);
-        using var str = GetDecodedStream();
-        var l = str.Fill(rented);
-        if (l == rented.Length)
+        if (Length == 0 && Filters == null && !(Source?.IsEncrypted ?? false) && this is not PdfXRefStreamContents)
         {
-            // slow fallback
-            var ms = new MemoryStream();
-            str.CopyTo(ms);
-            var totalLength = l + (int)ms.Length;
-            var second = ArrayPool<byte>.Shared.Rent(totalLength);
-            Buffer.BlockCopy(rented, 0, second, 0, rented.Length);
-            ArrayPool<byte>.Shared.Return(rented);
-            ms.Position = 0;
-            ms.TryFillArray(second, (int)ms.Length, l);
-            return new RentedArrayContents(second, totalLength);
+            return new ArrayContents(Array.Empty<byte>());
         }
-        return new RentedArrayContents(rented, l);
+
+        // TODO make this smarter
+        var size = (int)Math.Min(1_048_000L, Math.Max(256L, (long)Math.Max(0, Length) * 15L));
+        var rented = ArrayPool<byte>.Shared.Rent(size);
+        try
+        {
+            using var str = GetDecodedStream();
+            var l = str.Fill(rented);
+            if (l == 0)
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+                rented = null!;
+                return new ArrayContents(Array.Empty<byte>());
+            }
+            if (l == rented.Length)
+            {
+                // slow fallback
+                using var ms = new MemoryStream();
+                str.CopyTo(ms);
+                var totalLength = checked(l + (int)ms.Length);
+                var second = ArrayPool<byte>.Shared.Rent(totalLength);
+                try
+                {
+                    Buffer.BlockCopy(rented, 0, second, 0, rented.Length);
+                    ms.Position = 0;
+                    ms.TryFillArray(second, (int)ms.Length, l);
+                }
+                catch
+                {
+                    ArrayPool<byte>.Shared.Return(second);
+                    throw;
+                }
+                ArrayPool<byte>.Shared.Return(rented);
+                rented = null!;
+                return new RentedArrayContents(second, totalLength);
+            }
+            var result = new RentedArrayContents(rented, l);
+            rented = null!;
+            return result;
+        }
+        finally
+        {
+            if (rented != null)
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
     }
 
 
@@ -243,74 +287,104 @@ public abstract class PdfStreamContents
             return new MemoryStream(DecodedData);
         }
 
-        var source = GetEncodedData();
-
-        if (Filters == null)
-        {
-            if (Source?.IsEncrypted ?? false)
-            {
-                var es = (PdfExistingStreamContents)this;
-                source = Source.Document.Decryption.Decrypt(ctx, es.ObjectNumber, Encryption.CryptoType.Streams, source);
-            }
-            return source;
-        }
-
-        var obj = Filters.Resolve();
+        var obj = Filters?.Resolve();
         var parms = DecodeParams?.Resolve();
-        if (obj.Type == PdfObjectType.ArrayObj)
+        var source = GetEncodedData();
+        try
         {
-            var arr = obj.GetAs<PdfArray>();
-
-            // decrypt only if no crypt filter
-            if (!arr.Any(x => x.GetAsOrNull<PdfName>() == "Crypt"))
+            if (obj == null || obj.Type == PdfObjectType.NullObj)
             {
                 if (Source?.IsEncrypted ?? false)
                 {
-                    var es = (PdfExistingStreamContents)this;
-                    source = Source.Document.Decryption.Decrypt(ctx, es.ObjectNumber, Encryption.CryptoType.Streams, source);
+                    source = Source.Document.Decryption.Decrypt(ctx, ObjectId, Encryption.CryptoType.Streams, source);
                 }
+                return source;
             }
 
-            var parmArray = parms?.GetAs<PdfArray>();
-            for (var i = 0; i < arr.Count; i++)
+            if (obj.Type == PdfObjectType.ArrayObj)
             {
-                var filter = arr[i].GetAs<PdfName>();
-                var dict = parmArray != null && parmArray.Count > i ? parmArray[i] : null;
-                source = DecodeSingle(filter, source,
-                    dict?.Type == PdfObjectType.NullObj ? null : dict?.GetAs<PdfDictionary>());
-            }
-            return source;
-        }
-        else
-        {
-            var filter = obj.GetAs<PdfName>();
-            if (filter != "Crypt" && (Source?.IsEncrypted ?? false))
-            {
-                var es = (PdfExistingStreamContents)this;
-                source = Source.Document.Decryption.Decrypt(ctx, es.ObjectNumber, Encryption.CryptoType.Streams, source);
-            }
+                var arr = obj.GetAs<PdfArray>();
 
-            PdfDictionary? currentParms = null;
-
-            switch (DecodeParams?.Type)
-            {
-                case PdfObjectType.DictionaryObj:
-                    currentParms = DecodeParams.GetAs<PdfDictionary>();
-                    break;
-                case PdfObjectType.ArrayObj:
-                    var arr = DecodeParams.GetAs<PdfArray>();
-                    if (arr.Resolve().Type == PdfObjectType.DictionaryObj)
+                // decrypt only if no crypt filter
+                if (!arr.Any(x => x.GetAsOrNull<PdfName>() == "Crypt"))
+                {
+                    if (Source?.IsEncrypted ?? false)
                     {
-                        currentParms = arr.GetAs<PdfDictionary>();
+                        source = Source.Document.Decryption.Decrypt(ctx, ObjectId, Encryption.CryptoType.Streams, source);
                     }
-                    break;
+                }
+
+                PdfArray? parmArray = null;
+                PdfDictionary? singleParmDict = null;
+                if (parms != null && parms.Type != PdfObjectType.NullObj)
+                {
+                    if (parms.Type == PdfObjectType.ArrayObj)
+                    {
+                        parmArray = parms.GetAs<PdfArray>();
+                    }
+                    else if (parms.Type == PdfObjectType.DictionaryObj)
+                    {
+                        singleParmDict = parms.GetAs<PdfDictionary>();
+                    }
+                }
+
+                for (var i = 0; i < arr.Count; i++)
+                {
+                    var filter = arr[i].GetAs<PdfName>();
+                    var dictObj = parmArray != null && parmArray.Count > i
+                        ? parmArray[i]?.Resolve()
+                        : (i == 0 ? singleParmDict : null);
+                    var dict = dictObj?.Type == PdfObjectType.DictionaryObj
+                        ? dictObj.GetAs<PdfDictionary>()
+                        : null;
+                    source = DecodeSingle(filter, source, dict);
+                }
+                return source;
             }
-            return DecodeSingle(filter, source, currentParms ?? new PdfDictionary());
+            else
+            {
+                var filter = obj.GetAs<PdfName>();
+                if (filter != "Crypt" && (Source?.IsEncrypted ?? false))
+                {
+                    source = Source.Document.Decryption.Decrypt(ctx, ObjectId, Encryption.CryptoType.Streams, source);
+                }
+
+                PdfDictionary? currentParms = null;
+                if (parms != null && parms.Type != PdfObjectType.NullObj)
+                {
+                    if (parms.Type == PdfObjectType.DictionaryObj)
+                    {
+                        currentParms = parms.GetAs<PdfDictionary>();
+                    }
+                    else if (parms.Type == PdfObjectType.ArrayObj)
+                    {
+                        var arr = parms.GetAs<PdfArray>();
+                        if (arr.Count > 0)
+                        {
+                            var first = arr[0]?.Resolve();
+                            if (first?.Type == PdfObjectType.DictionaryObj)
+                            {
+                                currentParms = first.GetAs<PdfDictionary>();
+                            }
+                        }
+                    }
+                }
+                return DecodeSingle(filter, source, currentParms ?? new PdfDictionary());
+            }
+        }
+        catch
+        {
+            source.Dispose();
+            throw;
         }
 
         Stream DecodeSingle(PdfName filterName, Stream input, PdfDictionary? decodeParams)
         {
             var decode = ParsingContext.GetDecoder(filterName, Source?.Document);
+            if (decode is Filters.CryptFilter cf)
+            {
+                return cf.Decode(input, decodeParams, ObjectId, ctx ?? ParsingContext.Current);
+            }
             if (ctx != null)
             {
                 return decode.Decode(input, decodeParams, ctx.Error);
@@ -329,6 +403,7 @@ public abstract class PdfStreamContents
 internal class PdfExistingStreamContents : PdfStreamContents
 {
     public override bool IsEncrypted => Source!.IsEncrypted;
+    internal override ulong ObjectId => ObjectNumber;
     internal long Offset { get; }
     internal ulong ObjectNumber { get; }
     public PdfExistingStreamContents(IPdfDataSource source, long offset, int length, ulong objectNumber)
@@ -364,6 +439,8 @@ internal class PdfExistingStreamContents : PdfStreamContents
 /// </summary>
 internal class PdfXRefStreamContents : PdfStreamContents
 {
+    public override bool IsEncrypted => Source?.IsEncrypted ?? false;
+    internal override ulong ObjectId => XRef.Reference.GetId();
     internal XRefEntry XRef { get; }
     public PdfXRefStreamContents(IPdfDataSource source, XRefEntry xref, int predictedLength)
     {
@@ -534,6 +611,7 @@ internal class RentedArrayContents : DecodedStreamContents
 internal class ArrayContents : DecodedStreamContents
 {
     private byte[] _data;
+    private RentedStreamLexInfo? _cached;
 
     public ArrayContents(byte[] data)
     {
@@ -542,6 +620,18 @@ internal class ArrayContents : DecodedStreamContents
     public override void DisposeFinal()
     {
         _data = null!;
+        _cached?.Dispose();
+        _cached = null;
+    }
+
+    public override bool TryGetLexInfo(ParsingContext ctx, [NotNullWhen(true)] out RentedStreamLexInfo? contents)
+    {
+        if (_cached != null) { contents = _cached; return true; }
+        var data = GetData();
+        var span = ContentStreamScanner.FillListWithLexedItems(ctx, data, out var arr);
+        _cached = new RentedStreamLexInfo(arr, span.Length);
+        contents = _cached;
+        return true;
     }
 
     public override ReadOnlySpan<byte> GetData()
@@ -586,7 +676,10 @@ public class StreamContentsCache : IStreamContentsCache
             item.Dispose();
         }
         cache.Clear();
-        StaticCache.Value = null;
+        if (ReferenceEquals(StaticCache.Value, this))
+        {
+            StaticCache.Value = null;
+        }
     }
 }
 
@@ -625,17 +718,18 @@ public class StreamUsageBasedCache : IStreamContentsCache
     /// </summary>
     public void CleanUnused()
     {
-        var toRemove = new List<PdfStreamContents>();
+        var toRemove = new List<KeyValuePair<PdfStreamContents, TrackedContents>>();
         foreach (var kvp in cache)
         {
             if (kvp.Value.LastRead < LastCleaned)
             {
-                toRemove.Add(kvp.Key);
+                toRemove.Add(kvp);
             }
         }
-        foreach (var val in toRemove)
+        foreach (var kvp in toRemove)
         {
-            cache.Remove(val);
+            cache.Remove(kvp.Key);
+            kvp.Value.Contents.Dispose();
         }
         LastCleaned = DateTime.UtcNow;
     }
@@ -652,6 +746,10 @@ public class StreamUsageBasedCache : IStreamContentsCache
             item.Contents.Dispose();
         }
         cache.Clear();
+        if (StreamContentsCache.StaticCache.Value == this)
+        {
+            StreamContentsCache.StaticCache.Value = null;
+        }
     }
 
     class TrackedContents

@@ -19,7 +19,7 @@ public ref struct SimpleWordScanner
     public static List<string> GetWords(ParsingContext ctx, PdfPage page, HashSet<char>? wordDelimiters = null)
     {
         var words = new List<string>();
-        var reader = new SimpleWordScanner(ctx, page, wordDelimiters);
+        using var reader = new SimpleWordScanner(ctx, page, wordDelimiters);
         while (reader.Advance())
         {
             words.Add(reader.CurrentWord);
@@ -225,4 +225,9 @@ public ref struct SimpleWordScanner
     }
 
     public GfxMatrix<double> GetCurrentWordMatrix() => lastTTM;
+
+    public void Dispose()
+    {
+        Scanner.Dispose();
+    }
 }

@@ -125,8 +125,11 @@ internal class StandardEncryption : IDecryptionHandler
         var val = ei.NativeObject.Get<PdfName>(key);
         if (val == null) { return def; }
 
+        return GetFilterTypeFromDict(cf.Get<PdfDictionary>(val), def);
+    }
 
-        var stmf = cf.Get<PdfDictionary>(val);
+    private static FilterType GetFilterTypeFromDict(PdfDictionary? stmf, FilterType def = FilterType.Identity)
+    {
         if (stmf == null)
         {
             return def;
@@ -136,9 +139,13 @@ internal class StandardEncryption : IDecryptionHandler
         {
             return def;
         }
-        var sv = cfm.Value;
-        return sv == "AESV2" || sv == "AESV3" ? FilterType.AES : FilterType.RC4;
-
+        return cfm.Value switch
+        {
+            "AESV2" or "AESV3" => FilterType.AES,
+            "V2" => FilterType.RC4,
+            "None" => FilterType.Identity,
+            _ => FilterType.RC4
+        };
     }
     private byte[]? GetKeyFromOwnerPass(StandardEncryptionInfo info)
     {
@@ -672,7 +679,7 @@ internal class StandardEncryption : IDecryptionHandler
     public Stream DecryptCryptStream(ParsingContext ctx, ulong id, PdfDictionary? decodeParams, Stream data)
     {
         var nm = decodeParams?.Get<PdfName>(PdfName.Name);
-        if (nm == null) // Identity
+        if (nm == null || nm.Value == "Identity")
         {
             return data;
         }
@@ -683,7 +690,7 @@ internal class StandardEncryption : IDecryptionHandler
             return data;
         }
 
-        var type = GetFilterType(_ei, _ei.CF!, nm);
+        var type = GetFilterTypeFromDict(cd);
         return DecryptInternal(id, type, data);
     }
 

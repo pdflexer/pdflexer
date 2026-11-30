@@ -33,7 +33,7 @@ internal static class StructuredTextBuilder
     private static List<StructuredCharacter> ProjectCharacters(ParsingContext ctx, PdfPage page, StructuredPageSpace pageSpace)
     {
         var characters = new List<StructuredCharacter>();
-        var scanner = new TextScanner(ctx, page);
+        using var scanner = new TextScanner(ctx, page);
         var sequenceIndex = 0;
         while (scanner.Advance())
         {

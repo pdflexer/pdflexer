@@ -215,6 +215,7 @@ public ref struct TextScanner
                             Font = fread != null ? fread : GraphicsState.Font,
                             FontObject = fdict != null ? fdict : GraphicsState.FontObject,
                             FontSize = fsize ?? GraphicsState.FontSize };
+                        GraphicsState.UpdateTRM();
                     }
                     
                     continue;
@@ -230,7 +231,13 @@ public ref struct TextScanner
             }
 
 
-            if (Scanner.Scanner.CurrentInfo.StartAt >= Scanner.Scanner.Data.Length)
+            if (Scanner.State != MultiPageState.Reading && Scanner.State != MultiPageState.ReadingForm)
+            {
+                continue;
+            }
+            if (Scanner.Scanner.Position < 0
+                || Scanner.Scanner.CurrentInfo.StartAt < 0
+                || Scanner.Scanner.CurrentInfo.StartAt >= Scanner.Scanner.Data.Length)
             {
                 // EI can spill out
                 // re / T_star for form clipping will occur before data filled
@@ -247,6 +254,11 @@ public ref struct TextScanner
                         case PdfOperatorType.singlequote:
                             {
                                 var ops = Scanner.Scanner.GetOperands();
+                                if (ops.Count < 1)
+                                {
+                                    Context.Error("singlequote op missing operand.");
+                                    continue;
+                                }
                                 var op = ops[0];
                                 CurrentGlyphs.Clear();
                                 T_Star_Op<double>.Value.Apply(ref GraphicsState);
@@ -258,8 +270,13 @@ public ref struct TextScanner
                             }
                         case PdfOperatorType.doublequote:
                             {
-                                CurrentGlyphs.Clear();
                                 var ops = Scanner.Scanner.GetOperands();
+                                if (ops.Count < 3)
+                                {
+                                    Context.Error("doublequote op missing operands.");
+                                    continue;
+                                }
+                                CurrentGlyphs.Clear();
                                 var aw = PdfOperator.ParseFloat(Context, Scanner.Scanner.Data, ops[0]);
                                 var ac = PdfOperator.ParseFloat(Context, Scanner.Scanner.Data, ops[1]);
                                 var op = ops[2];
@@ -273,8 +290,13 @@ public ref struct TextScanner
                             }
                         case PdfOperatorType.Tj:
                             {
-                                CurrentGlyphs.Clear();
                                 var ops = Scanner.Scanner.GetOperands();
+                                if (ops.Count < 1)
+                                {
+                                    Context.Error("Tj op missing operand.");
+                                    continue;
+                                }
+                                CurrentGlyphs.Clear();
                                 var op = ops[0];
                                 var slice = Scanner.Scanner.Data.Slice(op.StartAt, op.Length);
                                 Context.FillGlyphsFromRawString(GraphicsState, slice, CurrentGlyphs);
@@ -487,5 +509,10 @@ public ref struct TextScanner
                 return true;
             }
         }
+    }
+
+    public void Dispose()
+    {
+        Scanner.Dispose();
     }
 }

@@ -165,7 +165,7 @@ public class PdfDictionary : PdfObject, IDictionary<PdfName, IPdfObject>
         if (!TryGetValue<T>(key, out T value))
         {
             var val = new T();
-            this.Add(key, val);
+            this[key] = val;
             return val;
         }
         return value;
@@ -182,7 +182,7 @@ public class PdfDictionary : PdfObject, IDictionary<PdfName, IPdfObject>
     {
         if (!TryGetValue<T>(key, out T value))
         {
-            this.Add(key, def);
+            this[key] = def;
             return def;
         }
         return value;
@@ -220,8 +220,8 @@ public class PdfDictionary : PdfObject, IDictionary<PdfName, IPdfObject>
     /// <returns>Result or null if not found or does not match</returns>
     public void Set(PdfName key, IPdfObject? value)
     {
-        if (value == null) { _dictionary.Remove(key); return; }
-        _dictionary[key] = value;
+        if (value == null) { Remove(key); return; }
+        this[key] = value;
     }
 
     /// <summary>

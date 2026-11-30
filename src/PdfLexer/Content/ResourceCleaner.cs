@@ -38,7 +38,7 @@ internal class ResourceCleaner
         var pendingStreams = new Queue<(PdfStream Stream, PdfDictionary Resources)>();
 
         // 1. Scan page content stream(s) (handles multi-stream /Contents arrays and split ops)
-        var pageScanner = new PageContentScanner(ctx, _page, flattenForms: false);
+        using var pageScanner = new PageContentScanner(ctx, _page, flattenForms: false);
         while (pageScanner.Advance())
         {
             var opType = pageScanner.CurrentOperator;
@@ -75,7 +75,7 @@ internal class ResourceCleaner
             }
             using (buffer)
             {
-                var scanner = buffer.GetScanner(ctx);
+                using var scanner = buffer.GetScanner(ctx);
                 while (scanner.Advance())
                 {
                     var opType = scanner.CurrentOperator;

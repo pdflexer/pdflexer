@@ -36,12 +36,24 @@ public partial class PdfOperator
         }
         var di = operands[1];
         var doc = ctx.CurrentSource?.Document;
-        ctx.CurrentSource = null; // force no lazy
-        if (di.Type != PdfTokenType.ArrayStart || di.Type != PdfTokenType.DictionaryStart)
+        var prevSource = ctx.CurrentSource;
+        try
         {
-            return new BDC_Op<T>(ParsePdfName(ctx, data, operands[0]), ctx.GetPdfItem(data, di.StartAt, out _, doc));
+            ctx.CurrentSource = null; // force no lazy
+            if (di.Type != PdfTokenType.ArrayStart && di.Type != PdfTokenType.DictionaryStart)
+            {
+                if ((int)di.Type > 7)
+                {
+                    throw CommonUtil.DisplayDataErrorException(data, di.StartAt, $"Invalid BDC property operand token: {di.Type}");
+                }
+                return new BDC_Op<T>(ParsePdfName(ctx, data, operands[0]), ctx.GetPdfItem(data, di.StartAt, out _, doc));
+            }
+            return new BDC_Op<T>(ParsePdfName(ctx, data, operands[0]), ctx.GetKnownPdfItem((PdfObjectType)di.Type, data, di.StartAt, di.Length, doc));
         }
-        return new BDC_Op<T>(ParsePdfName(ctx, data, operands[0]), ctx.GetKnownPdfItem((PdfObjectType)di.Type, data, di.StartAt, di.Length, doc));
+        finally
+        {
+            ctx.CurrentSource = prevSource;
+        }
     }
 
     internal static DP_Op<T> ParseDP<T>(ParsingContext ctx, ReadOnlySpan<byte> data, List<OperandInfo> operands)
@@ -62,8 +74,20 @@ public partial class PdfOperator
         }
         var di = operands[1];
         var doc = ctx.CurrentSource?.Document;
-        ctx.CurrentSource = null; // force no lazy
-        return new DP_Op<T>(ParsePdfName(ctx, data, operands[0]), ctx.GetKnownPdfItem((PdfObjectType)di.Type, data, di.StartAt, di.Length, doc));
+        var prevSource = ctx.CurrentSource;
+        try
+        {
+            ctx.CurrentSource = null; // force no lazy
+            if ((int)di.Type > 7)
+            {
+                throw CommonUtil.DisplayDataErrorException(data, di.StartAt, $"Invalid DP property operand token: {di.Type}");
+            }
+            return new DP_Op<T>(ParsePdfName(ctx, data, operands[0]), ctx.GetKnownPdfItem((PdfObjectType)di.Type, data, di.StartAt, di.Length, doc));
+        }
+        finally
+        {
+            ctx.CurrentSource = prevSource;
+        }
     }
 
 
@@ -138,7 +162,7 @@ public partial class PdfOperator
     internal static TJ_Op<T> ParseTJ<T>(ParsingContext ctx, ReadOnlySpan<byte> data, List<OperandInfo> operands)
         where T : struct, IFloatingPoint<T>
     {
-        var items = new List<TJ_Item<T>>(operands.Count - 2);
+        var items = new List<TJ_Item<T>>(Math.Max(0, operands.Count - 2));
         foreach (var op in operands)
         {
             if (op.Type == PdfTokenType.StringStart)

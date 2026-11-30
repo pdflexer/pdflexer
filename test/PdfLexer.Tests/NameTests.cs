@@ -66,7 +66,8 @@ namespace PdfLexer.Tests
             var serializer = new NameSerializer();
             Span<byte> buffer = new byte[100];
             var c = serializer.GetBytes(result, buffer);
-            Assert.True(data.SequenceEqual(buffer.Slice(0, c).ToArray()));
+            Assert.Equal("/#BA#DA#CC#E5", Encoding.ASCII.GetString(buffer.Slice(0, c)));
+            Assert.Equal(result, parser.Parse(buffer.Slice(0, c)));
         }
 
         [InlineData("/Test", "Test")]
@@ -75,7 +76,7 @@ namespace PdfLexer.Tests
         [InlineData("/paired#28#29parentheses", "paired()parentheses")]
         [InlineData("/The_Key_of_F#23_Minor", "The_Key_of_F#_Minor")]
         [InlineData("/#23", "#")]
-        [InlineData("/Empty", "")]
+        [InlineData("/", "")]
         [Theory]
         public void It_Writes_Name(string expected, string input)
         {

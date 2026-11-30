@@ -19,8 +19,6 @@ public partial class Q_Op<T>
     {
         if (state.Prev == null)
         {
-            // err
-            state = new GfxState<T>();
             return;
         }
         state = state.Prev with { Text = state.Text };
@@ -221,9 +219,9 @@ public partial class gs_Op<T>
     {
         var orig = dict;
         dict = dict.CloneShallow();
-        if (dict.TryGetValue<PdfNumber>("LS", out var lsobj, false))
+        if (dict.TryGetValue<PdfNumber>("LW", out var lwobj, false))
         {
-            dict.Remove("LS");
+            dict.Remove("LW");
         }
 
         if (dict.TryGetValue<PdfNumber>("LC", out var lcobj, false))
@@ -301,7 +299,7 @@ public partial class gs_Op<T>
 
         state = state with
         {
-            LineWidth = lsobj == null ? state.LineWidth : FPC<T>.Util.FromPdfNumber<T>(lsobj),
+            LineWidth = lwobj == null ? state.LineWidth : FPC<T>.Util.FromPdfNumber<T>(lwobj),
             LineCap = lcobj == null ? state.LineCap : (int)lcobj,
             LineJoin = ljobj == null ? state.LineJoin : (int)ljobj,
             MiterLimit = mlobj == null ? state.MiterLimit : FPC<T>.Util.FromPdfNumber<T>(mlobj),

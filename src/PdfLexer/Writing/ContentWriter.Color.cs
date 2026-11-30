@@ -1,4 +1,5 @@
 ﻿using System.Numerics;
+using PdfLexer.Content;
 
 namespace PdfLexer.Writing;
 
@@ -22,7 +23,11 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
     public ContentWriter<T> SetStrokingRGB(int r, int g, int b)
     {
         EnsureNotPathState();
-        RG_Op.WriteLn((r & 0xFF) / 255.0, (g & 0xFF) / 255.0, (b & 0xFF) / 255.0, Writer.Stream);
+        var rf = (r & 0xFF) / 255.0;
+        var gf = (g & 0xFF) / 255.0;
+        var bf = (b & 0xFF) / 255.0;
+        new RG_Op<T>(FPC<T>.Util.FromDouble<T>(rf), FPC<T>.Util.FromDouble<T>(gf), FPC<T>.Util.FromDouble<T>(bf)).Apply(ref GfxState);
+        RG_Op.WriteLn(rf, gf, bf, Writer.Stream);
         return this;
     }
 
@@ -36,7 +41,11 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
     public ContentWriter<T> SetFillRGB(int r, int g, int b)
     {
         EnsureNotPathState();
-        rg_Op.WriteLn((r & 0xFF) / 255.0, (g & 0xFF) / 255.0, (b & 0xFF) / 255.0, Writer.Stream);
+        var rf = (r & 0xFF) / 255.0;
+        var gf = (g & 0xFF) / 255.0;
+        var bf = (b & 0xFF) / 255.0;
+        new rg_Op<T>(FPC<T>.Util.FromDouble<T>(rf), FPC<T>.Util.FromDouble<T>(gf), FPC<T>.Util.FromDouble<T>(bf)).Apply(ref GfxState);
+        rg_Op.WriteLn(rf, gf, bf, Writer.Stream);
         return this;
     }
 
@@ -53,6 +62,7 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
         r = T.Clamp(r, T.Zero, T.One);
         g = T.Clamp(g, T.Zero, T.One);
         b = T.Clamp(b, T.Zero, T.One);
+        new RG_Op<T>(r, g, b).Apply(ref GfxState);
         RG_Op<T>.WriteLn(r, g, b, Writer.Stream);
         return this;
     }
@@ -70,6 +80,7 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
         r = T.Clamp(r, T.Zero, T.One);
         g = T.Clamp(g, T.Zero, T.One);
         b = T.Clamp(b, T.Zero, T.One);
+        new rg_Op<T>(r, g, b).Apply(ref GfxState);
         rg_Op<T>.WriteLn(r, g, b, Writer.Stream);
         return this;
     }
@@ -84,6 +95,7 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
     {
         EnsureNotPathState();
         v = T.Clamp(v, T.Zero, T.One);
+        new G_Op<T>(v).Apply(ref GfxState);
         G_Op<T>.WriteLn(v, Writer.Stream);
         return this;
     }
@@ -97,6 +109,7 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
     {
         EnsureNotPathState();
         v = T.Clamp(v, T.Zero, T.One);
+        new g_Op<T>(v).Apply(ref GfxState);
         g_Op<T>.WriteLn(v, Writer.Stream);
         return this;
     }
@@ -118,6 +131,7 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
         m = T.Clamp(m, T.Zero, T.One);
         y = T.Clamp(y, T.Zero, T.One);
         k = T.Clamp(k, T.Zero, T.One);
+        new K_Op<T>(c, m, y, k).Apply(ref GfxState);
         K_Op<T>.WriteLn(c, m, y, k, Writer.Stream);
         return this;
     }
@@ -129,6 +143,7 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
         m = T.Clamp(m, T.Zero, T.One);
         y = T.Clamp(y, T.Zero, T.One);
         k = T.Clamp(k, T.Zero, T.One);
+        new k_Op<T>(c, m, y, k).Apply(ref GfxState);
         k_Op<T>.WriteLn(c, m, y, k, Writer.Stream);
         return this;
     }

@@ -78,9 +78,8 @@ public record GfxState<T> where T : struct, IFloatingPoint<T>
         return this with { Clipping = null };
     }
 
-    internal PdfRect<T> GetGlyphBoundingBox(Glyph glyph)
+    internal void GetGlyphBoundingBox(Glyph glyph, out T llx, out T lly, out T urx, out T ury)
     {
-
         T x = T.Zero, y = T.Zero, x2 = FPC<T>.Util.FromDecimal<T>((decimal)glyph.w0), y2 = T.Zero;
         if (glyph.BBox != null)
         {
@@ -90,11 +89,13 @@ public record GfxState<T> where T : struct, IFloatingPoint<T>
             x2 = FPC<T>.Util.FromPdfNumber<T>(glyph.BBox[2]);
             y2 = FPC<T>.Util.FromPdfNumber<T>(glyph.BBox[3]);
         }
-        var bl = GfxMatrix<T>.Identity with { E = x, F = y } * Text.TextRenderingMatrix;
+        Text.TextRenderingMatrix.GetTransformedBoundingBox(x, y, x2, y2, out llx, out lly, out urx, out ury);
+    }
 
-        var tr = GfxMatrix<T>.Identity with { E = x2, F = y2 } * Text.TextRenderingMatrix;
-
-        return new PdfRect<T> { LLx = bl.E, LLy = bl.F, URx = tr.E, URy = tr.F };
+    internal PdfRect<T> GetGlyphBoundingBox(Glyph glyph)
+    {
+        GetGlyphBoundingBox(glyph, out var llx, out var lly, out var urx, out var ury);
+        return new PdfRect<T> { LLx = llx, LLy = lly, URx = urx, URy = ury };
     }
 
     internal void ShiftTextMatrix(T tx, T ty)

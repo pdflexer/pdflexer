@@ -15,7 +15,6 @@ internal abstract class StreamBase : IPdfDataSource
 
     protected Stream _stream;
     private readonly bool _leaveOpen;
-    protected readonly SubStream _sub;
 
     public StreamBase(PdfDocument doc, Stream stream, bool leaveOpen)
     {
@@ -27,16 +26,27 @@ internal abstract class StreamBase : IPdfDataSource
         _doc = doc;
         _stream = stream;
         _leaveOpen = leaveOpen;
-        _sub = new SubStream(stream, 0, stream.Length, false);
     }
     public void CopyData(long startPosition, int requiredBytes, Stream stream)
     {
-        if (requiredBytes > TotalBytes - startPosition)
+        if (startPosition < 0)
         {
-            throw new ApplicationException("More data requested from data source than available.");
+            throw new ArgumentOutOfRangeException(nameof(startPosition));
         }
-        _sub.Reset(startPosition, requiredBytes);
-        _sub.CopyTo(stream);
+        if (requiredBytes < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(requiredBytes));
+        }
+        if (startPosition > TotalBytes || requiredBytes > TotalBytes - startPosition)
+        {
+            throw new PdfLexerException("More data requested from data source than available.");
+        }
+        if (requiredBytes == 0)
+        {
+            return;
+        }
+        using var sub = new SubStream(_stream, startPosition, requiredBytes, false);
+        sub.CopyTo(stream);
     }
 
     public bool Disposed { get; private set; }
@@ -45,9 +55,8 @@ internal abstract class StreamBase : IPdfDataSource
 
     public void Dispose()
     {
-        if (!_leaveOpen) { _stream.Dispose(); }
+        if (!_leaveOpen) { _stream?.Dispose(); }
         _stream = null!;
-        _sub.ActuallyDispose(true);
         Disposed = true;
     }
     public abstract IPdfObject GetIndirectObject(ParsingContext ctx, XRefEntry xref);
@@ -56,45 +65,68 @@ internal abstract class StreamBase : IPdfDataSource
 
     public void GetData(ParsingContext ctx, long startPosition, int requiredBytes, out ReadOnlySpan<byte> buffer)
     {
-        if (requiredBytes > TotalBytes - startPosition)
+        if (startPosition < 0)
         {
-            throw new ApplicationException("More data requested from data source than available.");
+            throw new ArgumentOutOfRangeException(nameof(startPosition));
+        }
+        if (requiredBytes < -1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(requiredBytes));
+        }
+        if (startPosition > TotalBytes || requiredBytes > TotalBytes - startPosition)
+        {
+            throw new PdfLexerException("More data requested from data source than available.");
         }
 
-        var data = new byte[requiredBytes];
+        ctx.CurrentSource = this;
+        ctx.CurrentOffset = startPosition;
+        int toRead = requiredBytes == -1
+            ? (int)Math.Min(TotalBytes - startPosition, int.MaxValue)
+            : requiredBytes;
+        if (toRead == 0)
+        {
+            buffer = ReadOnlySpan<byte>.Empty;
+            return;
+        }
+
+        var data = new byte[toRead];
         _stream.Seek(startPosition, SeekOrigin.Begin);
         int total = 0;
         int read;
-        while ((read = _stream.Read(data, total, requiredBytes - total)) > 0)
+        while (total < toRead && (read = _stream.Read(data, total, toRead - total)) > 0)
         {
             total += read;
         }
-        buffer = data;
-        ctx.CurrentSource = this;
-        ctx.CurrentOffset = startPosition;
+        buffer = data.AsSpan(0, total);
     }
 
     public Stream GetDataAsStream(ParsingContext ctx, long startPosition, int desiredBytes)
     {
-        if (desiredBytes > TotalBytes - startPosition)
+        if (startPosition < 0)
         {
-            throw new ApplicationException("More data requested from data source than available.");
+            throw new ArgumentOutOfRangeException(nameof(startPosition));
+        }
+        if (desiredBytes < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(desiredBytes));
+        }
+        if (startPosition > TotalBytes || desiredBytes > TotalBytes - startPosition)
+        {
+            throw new PdfLexerException("More data requested from data source than available.");
         }
         ctx.CurrentSource = this;
         ctx.CurrentOffset = startPosition;
-        _sub.Reset(startPosition, desiredBytes);
-        return _sub;
+        return new SubStream(_stream, startPosition, desiredBytes, false);
     }
 
     public Stream GetStream(ParsingContext ctx, long startPosition)
     {
-        if (startPosition > TotalBytes - 1)
+        if (startPosition < 0 || startPosition > TotalBytes)
         {
-            throw new ApplicationException("More data requested from data source than available.");
+            throw new PdfLexerException("More data requested from data source than available.");
         }
         ctx.CurrentSource = this;
         ctx.CurrentOffset = startPosition;
-        _sub.Reset(startPosition, TotalBytes - startPosition);
-        return _sub;
+        return new SubStream(_stream, startPosition, TotalBytes - startPosition, false);
     }
 }

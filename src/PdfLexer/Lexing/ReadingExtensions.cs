@@ -12,50 +12,57 @@ internal static class ReadingExtensions
         if (source.Disposed) { throw new ObjectDisposedException("Attempted to get object from disposed data source."); }
         // TODO
         // quick path if xref offsets known
-        var stream = source.GetStream(ctx, xref.Offset);
+        using var stream = source.GetStream(ctx, xref.Offset);
         var reader = ctx.Options.CreateReader(stream);
-        var scanner = new PipeScanner(ctx, reader);
-        scanner.SkipExpected(PdfTokenType.NumericObj);
-        scanner.SkipExpected(PdfTokenType.NumericObj);
-        scanner.SkipExpected(PdfTokenType.StartObj);
-        xref.KnownObjType = scanner.Peek();
-        xref.KnownObjStart = (int)scanner.GetStartOffset();
-        ctx.CurrentOffset = xref.Offset + xref.KnownObjStart;
-        var obj = scanner.GetCurrentObject();
-        xref.KnownObjLength = (int)scanner.GetOffset() - xref.KnownObjStart;
-        var nxt = scanner.Peek();
-        if (nxt == PdfTokenType.EndObj)
+        try
         {
-            return obj;
-        }
-        else if (nxt == PdfTokenType.StartStream)
-        {
-            scanner.SkipCurrent();
-            xref.KnownStreamStart = (int)scanner.GetOffset();
-        }
-        else
-        {
-            ctx.Error($"XRef obj did not end with endobj: {xref.Reference.ObjectNumber} {xref.Reference.Generation}");
-            return obj;
-        }
+            var scanner = new PipeScanner(ctx, reader);
+            scanner.SkipExpected(PdfTokenType.NumericObj);
+            scanner.SkipExpected(PdfTokenType.NumericObj);
+            scanner.SkipExpected(PdfTokenType.StartObj);
+            xref.KnownObjType = scanner.Peek();
+            xref.KnownObjStart = (int)scanner.GetStartOffset();
+            ctx.CurrentOffset = xref.Offset + xref.KnownObjStart;
+            var obj = scanner.GetCurrentObject();
+            xref.KnownObjLength = (int)scanner.GetOffset() - xref.KnownObjStart;
+            var nxt = scanner.Peek();
+            if (nxt == PdfTokenType.EndObj)
+            {
+                return obj;
+            }
+            else if (nxt == PdfTokenType.StartStream)
+            {
+                scanner.SkipCurrent();
+                xref.KnownStreamStart = (int)scanner.GetOffset();
+            }
+            else
+            {
+                ctx.Error($"XRef obj did not end with endobj: {xref.Reference.ObjectNumber} {xref.Reference.Generation}");
+                return obj;
+            }
 
-        if (!(obj is PdfDictionary dict))
-        {
-            ctx.Error($"Obj followed by startstream was {obj.Type} instead of dictionary ({xref.Reference.ObjectNumber} {xref.Reference.Generation})");
-            xref.KnownStreamStart = 0;
-            return obj;
-        }
+            if (!(obj is PdfDictionary dict))
+            {
+                ctx.Error($"Obj followed by startstream was {obj.Type} instead of dictionary ({xref.Reference.ObjectNumber} {xref.Reference.Generation})");
+                xref.KnownStreamStart = 0;
+                return obj;
+            }
 
-        if (!dict.TryGetValue<PdfNumber>(PdfName.Length, out var streamLength))
-        {
-            ctx.Error("Pdf dictionary followed by start stream token did not contain /Length.");
-            streamLength = PdfCommonNumbers.Zero;
-        }
+            if (!dict.TryGetValue<PdfNumber>(PdfName.Length, out var streamLength))
+            {
+                ctx.Error("Pdf dictionary followed by start stream token did not contain /Length.");
+                streamLength = PdfCommonNumbers.Zero;
+            }
 
-        var contents = new PdfXRefStreamContents(source, xref, streamLength);
-        contents.Filters = dict.GetOptionalValue<IPdfObject>(PdfName.Filter);
-        contents.DecodeParams = dict.GetOptionalValue<IPdfObject>(PdfName.DecodeParms);
-        return new PdfStream(dict, contents);
+            var contents = new PdfXRefStreamContents(source, xref, streamLength);
+            contents.Filters = dict.GetOptionalValue<IPdfObject>(PdfName.Filter);
+            contents.DecodeParams = dict.GetOptionalValue<IPdfObject>(PdfName.DecodeParms);
+            return new PdfStream(dict, contents, false);
+        }
+        finally
+        {
+            reader.Complete();
+        }
     }
 
     public static void WriteWrappedFromStream(this IPdfDataSource source, ParsingContext ctx, XRefEntry xref, Stream output)
@@ -63,39 +70,46 @@ internal static class ReadingExtensions
         if (source.Disposed) { throw new ObjectDisposedException("Attempted to get object data from disposed data source."); }
         // TODO
         // quick path if xref offsets known
-        var stream = source.GetStream(ctx, xref.Offset);
+        using var stream = source.GetStream(ctx, xref.Offset);
         var reader = ctx.Options.CreateReader(stream);
-        var scanner = new PipeScanner(ctx, reader);
-        scanner.SkipExpected(PdfTokenType.NumericObj);
-        scanner.SkipExpected(PdfTokenType.NumericObj);
-        scanner.SkipExpected(PdfTokenType.StartObj);
-        xref.KnownObjType = scanner.Peek();
-        xref.KnownObjStart = (int)scanner.GetStartOffset();
+        IPdfObject obj;
+        try
+        {
+            var scanner = new PipeScanner(ctx, reader);
+            scanner.SkipExpected(PdfTokenType.NumericObj);
+            scanner.SkipExpected(PdfTokenType.NumericObj);
+            scanner.SkipExpected(PdfTokenType.StartObj);
+            xref.KnownObjType = scanner.Peek();
+            xref.KnownObjStart = (int)scanner.GetStartOffset();
 
-        var dat = scanner.GetAndSkipCurrentData();
-        foreach (var seg in dat)
-        {
-            output.Write(seg.Span);
-        }
+            var dat = scanner.GetAndSkipCurrentData();
+            foreach (var seg in dat)
+            {
+                output.Write(seg.Span);
+            }
 
-        xref.KnownObjLength = (int)scanner.GetOffset() - xref.KnownObjStart;
-        var nxt = scanner.Peek();
-        if (nxt == PdfTokenType.EndObj)
-        {
-            return;
+            xref.KnownObjLength = (int)scanner.GetOffset() - xref.KnownObjStart;
+            var nxt = scanner.Peek();
+            if (nxt == PdfTokenType.EndObj)
+            {
+                return;
+            }
+            else if (nxt == PdfTokenType.StartStream)
+            {
+                scanner.SkipCurrent();
+                xref.KnownStreamStart = (int)scanner.GetOffset();
+            }
+            else
+            {
+                ctx.Error($"XRef obj did not end with endobj: {xref.Reference.ObjectNumber} {xref.Reference.Generation}");
+                return;
+            }
+            obj = ctx.GetPdfItem(PdfObjectType.DictionaryObj, in dat);
         }
-        else if (nxt == PdfTokenType.StartStream)
+        finally
         {
-            scanner.SkipCurrent();
-            xref.KnownStreamStart = (int)scanner.GetOffset();
+            reader.Complete();
         }
-        else
-        {
-            ctx.Error($"XRef obj did not end with endobj: {xref.Reference.ObjectNumber} {xref.Reference.Generation}");
-        }
-        var obj = ctx.GetPdfItem(PdfObjectType.DictionaryObj, in dat);
-
-        reader.Complete();
 
         if (!(obj is PdfDictionary dict))
         {
@@ -152,23 +166,41 @@ internal static class ReadingExtensions
 
             var startPos = scanner.Position + scanner.CurrentLength;
             scanner.SkipCurrent(); // start stream
-            scanner.Advance(streamLength);
+            int reqLength = streamLength;
+            if (reqLength < 0 || reqLength > scanner.Data.Length - scanner.Position)
+            {
+                scanner.Position = scanner.Data.Length;
+            }
+            else
+            {
+                scanner.Advance(reqLength);
+            }
             var endstream = scanner.Peek();
+            int safeLength;
             if (endstream != PdfTokenType.EndStream)
             {
                 ctx.Error("Endstream not found at end of stream when parsing indirect object.");
                 scanner.Position = startPos; // + streamLength - Math.Min(data.Length, 100); need to be smarter than this for content without filter
-                if (scanner.TryFindEndStream())
+                if (scanner.TryFindEndStream(startPos) && scanner.Position >= startPos)
                 {
                     ctx.Error("Found endstream in contents, using repaired length.");
-                    streamLength = new PdfIntNumber(scanner.Position - startPos);
+                    safeLength = scanner.Position - startPos;
+                    streamLength = new PdfIntNumber(safeLength);
                     dict[PdfName.Length] = streamLength;
                 }
+                else
+                {
+                    safeLength = Math.Clamp(reqLength, 0, Math.Max(0, data.Length - startPos));
+                }
             }
-            var contents = new PdfExistingStreamContents(source, xref.Offset + startPos, streamLength, xref.Reference.GetId());
+            else
+            {
+                safeLength = reqLength;
+            }
+            var contents = new PdfExistingStreamContents(source, xref.Offset + startPos, safeLength, xref.Reference.GetId());
             contents.Filters = dict.GetOptionalValue<IPdfObject>(PdfName.Filter);
             contents.DecodeParams = dict.GetOptionalValue<IPdfObject>(PdfName.DecodeParms);
-            var stream = new PdfStream(dict, contents);
+            var stream = new PdfStream(dict, contents, false);
 
             return stream;
         }
@@ -194,16 +226,22 @@ internal static class ReadingExtensions
         CopyRawObjFromSpan(source, ctx, ref scanner, wtx);
     }
 
-    internal static void CopyRawObjFromSpan(this IPdfDataSource source, ParsingContext ctx, ref Scanner scanner, WritingContext wtx)
+    internal static void CopyRawObjFromSpan(this IPdfDataSource source, ParsingContext ctx, ref Scanner scanner, WritingContext wtx, bool expectEndObj = true)
     {
         var objType = scanner.Peek();
         if ((int)objType > 7)
         {
             ctx.Error($"Data for indirect object was not a valid type: {objType}.");
+            wtx.SerializeObject(PdfNull.Value);
             return;
         }
         var objLength = scanner.SkipObject();
         var objStart = scanner.Position - objLength;
+        if (!expectEndObj)
+        {
+            wtx.Stream.Write(scanner.Data.Slice(objStart, objLength));
+            return;
+        }
         var type = scanner.Peek();
         if (type == PdfTokenType.EndObj)
         {
@@ -222,17 +260,23 @@ internal static class ReadingExtensions
 
             scanner.SkipCurrent(); // startstream
             var startPos = scanner.Position;
-            var existing = ctx.Options.Eagerness;
-            ctx.Options.Eagerness = Eagerness.Lazy;
 
-            var dict = (PdfDictionary)ctx.GetKnownPdfItem(PdfObjectType.DictionaryObj, scanner.Data, objStart, objLength, source.Document);
+            var dict = (PdfDictionary)ctx.GetKnownPdfItem(PdfObjectType.DictionaryObj, scanner.Data, objStart, objLength, source.Document, Eagerness.Lazy);
             if (!dict.TryGetValue<PdfNumber>(PdfName.Length, out var streamLength, errorOnMismatch: false))
             {
                 ctx.Error("Pdf dictionary followed by start stream token did not contain /Length.");
                 streamLength = PdfCommonNumbers.Zero;
             }
 
-            scanner.Advance(streamLength);
+            int reqLength = streamLength;
+            if (reqLength < 0 || reqLength > scanner.Data.Length - scanner.Position)
+            {
+                scanner.Position = scanner.Data.Length;
+            }
+            else
+            {
+                scanner.Advance(reqLength);
+            }
             var eosByLength = scanner.Position;
             var endstream = scanner.Peek();
             if (endstream == PdfTokenType.EndStream)
@@ -245,16 +289,15 @@ internal static class ReadingExtensions
                 ctx.Error("Endstream not found at end of stream when parsing when copying data.");
                 if (endstream == PdfTokenType.EOS)
                 {
-                    scanner.Position = scanner.Data.Length - Math.Min(scanner.Data.Length, 100);
+                    scanner.Position = Math.Max(startPos, scanner.Data.Length - Math.Min(scanner.Data.Length, 100));
                 }
-                if (!scanner.TryFindEndStream())
+                if (!scanner.TryFindEndStream(startPos))
                 {
                     ctx.Error("Unable to find endstream in contents, writing provided length.");
                     // no way to repair this.. simply write existing data length
-                    wtx.Stream.Write(scanner.Data.Slice(objStart, eosByLength - objStart));
+                    wtx.Stream.Write(scanner.Data.Slice(objStart, Math.Max(0, eosByLength - objStart)));
                     wtx.Stream.WriteByte((byte)'\n');
                     wtx.Stream.Write(IndirectSequences.endstream);
-                    ctx.Options.Eagerness = existing;
                     return;
                 }
 
@@ -267,7 +310,6 @@ internal static class ReadingExtensions
                 contents.DecodeParams = dict.GetOptionalValue<IPdfObject>(PdfName.DecodeParms);
                 wtx.SerializeObject(stream, true);
             }
-            ctx.Options.Eagerness = existing;
             return;
         }
         else

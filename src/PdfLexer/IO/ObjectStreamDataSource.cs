@@ -1,4 +1,4 @@
-﻿using PdfLexer.Lexing;
+﻿﻿using PdfLexer.Lexing;
 using PdfLexer.Parsers.Structure;
 using PdfLexer.Serializers;
 using System.Diagnostics;
@@ -57,31 +57,79 @@ internal class ObjectStreamDataSource : IPdfDataSource
     public IPdfObject GetIndirectObject(ParsingContext ctx, XRefEntry xref)
     {
         Debug.Assert(xref.ObjectStreamNumber == SourceObject);
-        var os = _offsets[xref.ObjectIndex] + _start;
-        ctx.CurrentSource = this;
-        ctx.CurrentOffset = os;
+        if (xref.ObjectIndex < 0 || xref.ObjectIndex >= _offsets.Count)
+        {
+            ctx.Error($"XRef stream entry {xref} index {xref.ObjectIndex} out of range (count {_offsets.Count})");
+            return PdfNull.Value;
+        }
+        int rawOffset = _offsets[xref.ObjectIndex];
+        if (rawOffset < 0)
+        {
+            ctx.Error($"XRef stream entry {xref} has invalid offset {rawOffset}");
+            return PdfNull.Value;
+        }
+        long os = (long)rawOffset + _start;
         ReadOnlySpan<byte> data = _data;
-        if (os > data.Length - 1)
+        if (os < _start || os >= data.Length)
         {
             ctx.Error($"XRef stream entry {xref} past length of data: {data.Length}");
             return PdfNull.Value;
         }
-        data = data.Slice(os);
-        var orig = ctx.Options.Eagerness;
-        ctx.Options.Eagerness = Eagerness.FullEager; // TODO fix so this works lazy
-        var obj = ctx.GetPdfItem(data, 0, out _, Document);
-        ctx.Options.Eagerness = orig;
-        return obj;
+
+        var prevSource = ctx.CurrentSource;
+        var prevOffset = ctx.CurrentOffset;
+        try
+        {
+            ctx.CurrentSource = this;
+            ctx.CurrentOffset = os;
+            data = data.Slice((int)os);
+            return ctx.GetPdfItem(data, 0, out _, Document, Eagerness.FullEager);
+        }
+        finally
+        {
+            ctx.CurrentSource = prevSource;
+            ctx.CurrentOffset = prevOffset;
+        }
     }
 
     public void CopyIndirectObject(ParsingContext ctx, XRefEntry xref, WritingContext destination)
     {
-        var os = _offsets[xref.ObjectIndex] + _start;
-        ctx.CurrentSource = this;
-        ctx.CurrentOffset = os;
+        if (xref.ObjectIndex < 0 || xref.ObjectIndex >= _offsets.Count)
+        {
+            ctx.Error($"XRef stream entry {xref} index {xref.ObjectIndex} out of range (count {_offsets.Count})");
+            destination.SerializeObject(PdfNull.Value);
+            return;
+        }
+        int rawOffset = _offsets[xref.ObjectIndex];
+        if (rawOffset < 0)
+        {
+            ctx.Error($"XRef stream entry {xref} has invalid offset {rawOffset}");
+            destination.SerializeObject(PdfNull.Value);
+            return;
+        }
+        long os = (long)rawOffset + _start;
         ReadOnlySpan<byte> data = _data;
-        var scanner = new Scanner(ctx, data.Slice(os), 0);
-        this.CopyRawObjFromSpan(ctx, ref scanner, destination);
+        if (os < _start || os >= data.Length)
+        {
+            ctx.Error($"XRef stream entry {xref} past length of data: {data.Length}");
+            destination.SerializeObject(PdfNull.Value);
+            return;
+        }
+
+        var prevSource = ctx.CurrentSource;
+        var prevOffset = ctx.CurrentOffset;
+        try
+        {
+            ctx.CurrentSource = this;
+            ctx.CurrentOffset = os;
+            var scanner = new Scanner(ctx, data.Slice((int)os), 0);
+            this.CopyRawObjFromSpan(ctx, ref scanner, destination, expectEndObj: false);
+        }
+        finally
+        {
+            ctx.CurrentSource = prevSource;
+            ctx.CurrentOffset = prevOffset;
+        }
     }
 
     public void Dispose()

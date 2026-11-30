@@ -31,7 +31,7 @@ namespace PdfLexer.Tests
         [InlineData("(Test \\\\\\) Test )", "Test \\) Test ")]
         [InlineData("()", "")]
         [InlineData("(\\171)", "y")] // octal
-        [InlineData("( \\1a)", " 1a")]
+        [InlineData("( \\1a)", " \u0001a")]
         [InlineData("( \\171a)", " ya")]
         [InlineData("(partial octal \\53\\171)", "partial octal +y")]
         [Theory]

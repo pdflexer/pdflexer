@@ -22,9 +22,11 @@ public ref struct ImageScanner
 
     public PdfRect<double> GetCurrentSize()
     {
-        if (Scanner.CurrentOperator == PdfOperatorType.BI || Scanner.CurrentOperator == PdfOperatorType.Do)
+        if (Scanner.CurrentOperator == PdfOperatorType.BI
+            || Scanner.CurrentOperator == PdfOperatorType.EI
+            || Scanner.CurrentOperator == PdfOperatorType.Do)
         {
-            return GraphicsState.CTM.GetCurrentSize();
+            return GraphicsState.CTM.GetTransformedBoundingBox(0.0, 0.0, 1.0, 1.0);
         }
         return new PdfRect<double> { LLx = 0, LLy = 0, URx = 0, URy = 0 };
     }
@@ -99,50 +101,22 @@ public ref struct ImageScanner
             return false;
         }
         var doOp = (Do_Op)op;
-        if (Scanner.CurrentForm != null && TryGetFromDict(Scanner.CurrentForm, doOp.name, out var str))
+        if (Scanner.TryGetXObject(doOp.name, out var str, out var isForm))
         {
-            if (str == null)
+            if (!isForm
+                && str.Dictionary.TryGetValue<PdfName>(PdfName.Subtype, out var st, false)
+                && st == PdfName.Image)
             {
-                img = null!;
-                return false;
+                img = str;
+                return true;
             }
-            img = str;
-            return true;
-        }
-
-        if (TryGetFromDict(Page, doOp.name, out var pgStr))
-        {
-            if (pgStr == null) { img = null!; return false; }
-            img = pgStr;
-            return true;
+            img = null!;
+            return false;
         }
 
         Context.Error($"{doOp.name} Do called but not found in resources.");
         img = null!;
         return false;
-
-        static bool TryGetFromDict(PdfDictionary dict, PdfName name, out PdfStream? image)
-        {
-            image = null;
-            if (dict.TryGetValue<PdfDictionary>(PdfName.Resources, out var res, false)
-                    && res.TryGetValue<PdfDictionary>(PdfName.XObject, out var xobjs, false)
-                    && xobjs.TryGetValue(name, out var xobj)
-                    )
-            {
-                xobj = xobj.Resolve();
-                if (xobj.Type == PdfObjectType.StreamObj)
-                {
-                    var str = (PdfStream)xobj;
-                    if (str.Dictionary.TryGetValue<PdfName>(PdfName.Subtype, out var st, false)
-                    && st == PdfName.Image)
-                    {
-                        image = str;
-                    }
-                }
-                return true;
-            }
-            return false;
-        }
     }
 
     private PdfImage GetImage(PdfStream stream)
@@ -156,6 +130,11 @@ public ref struct ImageScanner
             H = rect.URy - rect.LLy,
             XObj = stream
         };
+    }
+
+    public void Dispose()
+    {
+        Scanner.Dispose();
     }
 }
 
