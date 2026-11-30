@@ -15,61 +15,62 @@ internal static class StructuralRepairs
     {
         stream.Seek(0, SeekOrigin.Begin);
         var reader = ctx.Options.CreateReader(stream);
-        var scanner = new PipeScanner(ctx, reader);
+        var scanner = new PipeScanner(ctx, reader, Eagerness.FullEager);
 
         IPdfObject? toReturn = null;
-        var orig = ctx.Options.Eagerness;
-        ctx.Options.Eagerness = Eagerness.FullEager;
-
-        long nextOs = 0;
-        while (scanner.CurrentTokenType != PdfTokenType.EOS && nextOs < stream.Length - 1)
+        try
         {
-            var cur = scanner.GetOffset();
-            if (nextOs > cur) { scanner.Advance((int)(nextOs - cur)); cur = nextOs; }
-            nextOs = cur + 1;
-            scanner.ScanToToken(IndirectSequences.obj, 20);
-            var sl = scanner.ScanBackTokens(2, 20);
-            if (sl == -1)
+            long nextOs = 0;
+            while (scanner.CurrentTokenType != PdfTokenType.EOS && nextOs < stream.Length - 1)
             {
-                continue;
-            }
-            if (scanner.Peek() != PdfTokenType.NumericObj)
-            {
-                continue;
-            }
-            scanner.SkipCurrent();
-            if (scanner.Peek() != PdfTokenType.NumericObj)
-            {
-                continue;
-            }
-            scanner.SkipCurrent();
-            if (scanner.Peek() != PdfTokenType.StartObj)
-            {
-                continue;
-            }
-            scanner.SkipCurrent();
+                var cur = scanner.GetOffset();
+                if (nextOs > cur) { scanner.Advance((int)(nextOs - cur)); cur = nextOs; }
+                nextOs = cur + 1;
+                scanner.ScanToToken(IndirectSequences.obj, 20);
+                var sl = scanner.ScanBackTokens(2, 20);
+                if (sl == -1)
+                {
+                    continue;
+                }
+                if (scanner.Peek() != PdfTokenType.NumericObj)
+                {
+                    continue;
+                }
+                scanner.SkipCurrent();
+                if (scanner.Peek() != PdfTokenType.NumericObj)
+                {
+                    continue;
+                }
+                scanner.SkipCurrent();
+                if (scanner.Peek() != PdfTokenType.StartObj)
+                {
+                    continue;
+                }
+                scanner.SkipCurrent();
 
-            if (scanner.Peek() != type)
-            {
-                continue;
+                if (scanner.Peek() != type)
+                {
+                    continue;
+                }
+                var obj = scanner.GetCurrentObject();
+                if (matcher(obj))
+                {
+                    toReturn = obj;
+                }
             }
-            var obj = scanner.GetCurrentObject();
-            if (matcher(obj))
-            {
-                toReturn = obj;
-            }
+            return toReturn;
         }
-        ctx.Options.Eagerness = orig;
-        reader.Complete();
-        return toReturn;
+        finally
+        {
+            reader.Complete();
+        }
     }
 
     public static bool TryRepairXRef(ParsingContext ctx, XRefEntry entry, out XRefEntry repaired)
     {
-        var stream = entry.Source.GetStream(ctx, 0);
+        using var stream = entry.Source.GetStream(ctx, 0);
         stream.Seek(0, SeekOrigin.Begin);
         var reader = ctx.Options.CreateReader(stream);
-        var scanner = new PipeScanner(ctx, reader);
         repaired = new XRefEntry
         {
             IsFree = entry.IsFree,
@@ -77,60 +78,68 @@ internal static class StructuralRepairs
             Type = XRefType.Normal,
             Source = entry.Source,
         };
-        long nextOs = 0;
-        while (scanner.CurrentTokenType != PdfTokenType.EOS && nextOs < stream.Length)
+        try
         {
-            var cur = scanner.GetOffset();
-            if (nextOs > cur) { scanner.Advance((int)(nextOs - cur)); cur = nextOs; }
-            nextOs = cur + 1;
-            if (!scanner.ScanToToken(IndirectSequences.obj, 20))
+            var scanner = new PipeScanner(ctx, reader);
+            long nextOs = 0;
+            while (scanner.CurrentTokenType != PdfTokenType.EOS && nextOs < stream.Length)
             {
-                break;
-            }
-            nextOs = scanner.GetOffset() + 1;
-            var sl = scanner.ScanBackTokens(2, 20);
-            if (sl == -1)
-            {
-                continue;
-            }
+                var cur = scanner.GetOffset();
+                if (nextOs > cur) { scanner.Advance((int)(nextOs - cur)); cur = nextOs; }
+                nextOs = cur + 1;
+                if (!scanner.ScanToToken(IndirectSequences.obj, 20))
+                {
+                    break;
+                }
+                nextOs = scanner.GetOffset() + 1;
+                var sl = scanner.ScanBackTokens(2, 20);
+                if (sl == -1)
+                {
+                    continue;
+                }
 
-            var os = scanner.GetOffset();
-            if (scanner.Peek() != PdfTokenType.NumericObj)
-            {
-                continue;
-            }
-            var on = scanner.GetCurrentObject().GetAs<PdfNumber>();
-            if (on != entry.Reference.ObjectNumber)
-            {
-                continue;
-            }
-            if (scanner.Peek() != PdfTokenType.NumericObj)
-            {
-                continue;
-            }
-            var gen = scanner.GetCurrentObject().GetAs<PdfNumber>();
-            if (gen != entry.Reference.Generation)
-            {
-                continue;
-            }
-            if (scanner.Peek() != PdfTokenType.StartObj)
-            {
-                continue;
-            }
+                var os = scanner.GetOffset();
+                if (scanner.Peek() != PdfTokenType.NumericObj)
+                {
+                    continue;
+                }
+                var on = scanner.GetCurrentObject().GetAs<PdfNumber>();
+                if (on != entry.Reference.ObjectNumber)
+                {
+                    continue;
+                }
+                if (scanner.Peek() != PdfTokenType.NumericObj)
+                {
+                    continue;
+                }
+                var gen = scanner.GetCurrentObject().GetAs<PdfNumber>();
+                if (gen != entry.Reference.Generation)
+                {
+                    continue;
+                }
+                if (scanner.Peek() != PdfTokenType.StartObj)
+                {
+                    continue;
+                }
 
-            if (repaired.Offset == 0)
-            {
-                repaired.Offset = os;
-                continue;
-            }
+                if (repaired.Offset == 0)
+                {
+                    repaired.Offset = os;
+                    continue;
+                }
 
-            // todo should this just be last one in file?
-            var currDiff = (int)Math.Abs(repaired.Offset - entry.Offset);
-            var newDiff = (int)Math.Abs(os - entry.Offset);
-            if (newDiff < currDiff)
-            {
-                repaired.Offset = os;
+                // todo should this just be last one in file?
+                var currDiff = (int)Math.Abs(repaired.Offset - entry.Offset);
+                var newDiff = (int)Math.Abs(os - entry.Offset);
+                if (newDiff < currDiff)
+                {
+                    repaired.Offset = os;
+                }
             }
+        }
+        finally
+        {
+            reader.Complete();
         }
 
         // find end
@@ -138,56 +147,63 @@ internal static class StructuralRepairs
         {
             stream.Seek(repaired.Offset, SeekOrigin.Begin);
             reader = ctx.Options.CreateReader(stream);
-            scanner = new PipeScanner(ctx, reader);
-            scanner.SkipExpected(PdfTokenType.NumericObj); // on
-            scanner.SkipExpected(PdfTokenType.NumericObj); // gen
-            scanner.SkipExpected(PdfTokenType.StartObj);
-            var ot = scanner.Peek();
-            if (ot == PdfTokenType.DictionaryStart)
+            try
             {
-                var dict = scanner.GetCurrentObject().GetAs<PdfDictionary>();
-                // scanner.SkipCurrent();
-                var after = scanner.Peek();
-                if (after == PdfTokenType.StartStream)
+                var scanner = new PipeScanner(ctx, reader);
+                scanner.SkipExpected(PdfTokenType.NumericObj); // on
+                scanner.SkipExpected(PdfTokenType.NumericObj); // gen
+                scanner.SkipExpected(PdfTokenType.StartObj);
+                var ot = scanner.Peek();
+                if (ot == PdfTokenType.DictionaryStart)
                 {
-                    var l = dict.GetOptionalValue<PdfNumber>(PdfName.Length);
-                    if (l == null)
+                    var dict = scanner.GetCurrentObject().GetAs<PdfDictionary>();
+                    // scanner.SkipCurrent();
+                    var after = scanner.Peek();
+                    if (after == PdfTokenType.StartStream)
                     {
-                        if (scanner.ScanToToken(IndirectSequences.endstream))
+                        var l = dict.GetOptionalValue<PdfNumber>(PdfName.Length);
+                        if (l == null)
                         {
-                            scanner.SkipCurrent();
-                            repaired.MaxLength = (int)scanner.GetOffset();
-                            return true;
+                            if (scanner.ScanToToken(IndirectSequences.endstream))
+                            {
+                                scanner.SkipCurrent();
+                                repaired.MaxLength = (int)scanner.GetOffset();
+                                return true;
+                            }
+                            else
+                            {
+                                return false;
+                            }
                         }
                         else
                         {
-                            return false;
-                        }
-                    }
-                    else
-                    {
-                        scanner.Advance(l.GetAs<PdfNumber>());
-                        var eos = scanner.Peek();
-                        if (eos == PdfTokenType.EndStream)
-                        {
-                            scanner.SkipCurrent();
-                            repaired.MaxLength = (int)scanner.GetOffset();
-                            return true;
-                        }
-                        else
-                        {
-                            var fake = Math.Min(scanner.GetOffset() + 100, stream.Length);
-                            repaired.MaxLength = (int)(fake);
-                            return true;
+                            scanner.Advance(l.GetAs<PdfNumber>());
+                            var eos = scanner.Peek();
+                            if (eos == PdfTokenType.EndStream)
+                            {
+                                scanner.SkipCurrent();
+                                repaired.MaxLength = (int)scanner.GetOffset();
+                                return true;
+                            }
+                            else
+                            {
+                                var fake = Math.Min(scanner.GetOffset() + 100, stream.Length);
+                                repaired.MaxLength = (int)(fake);
+                                return true;
+                            }
                         }
                     }
                 }
+                else
+                {
+                    scanner.SkipCurrent();
+                }
+                repaired.MaxLength = (int)(scanner.GetOffset());
             }
-            else
+            finally
             {
-                scanner.SkipCurrent();
+                reader.Complete();
             }
-            repaired.MaxLength = (int)(scanner.GetOffset());
         }
 
         return repaired.Offset != 0;
@@ -197,77 +213,103 @@ internal static class StructuralRepairs
     public static void RebuildObjLocations(PdfDocument doc, ParsingContext ctx)
     {
         var found = new List<ObjLocation>();
-        var stream = doc.MainDocSource.GetStream(ctx, 0);
+        using var stream = doc.MainDocSource.GetStream(ctx, 0);
         stream.Seek(0, SeekOrigin.Begin);
         var reader = ctx.Options.CreateReader(stream);
-        var scanner = new PipeScanner(ctx, reader);
-        long nextOs = 0;
-        while (scanner.CurrentTokenType != PdfTokenType.EOS && nextOs < stream.Length)
+        try
         {
-            var cur = scanner.GetOffset();
-            if (nextOs > cur) { scanner.Advance((int)(nextOs - cur)); cur = nextOs; }
-            nextOs = cur + 1;
-            scanner.ScanToToken(IndirectSequences.obj, 20);
-            var sl = scanner.ScanBackTokens(2, 20);
-            if (sl == -1)
+            var scanner = new PipeScanner(ctx, reader);
+            long nextOs = 0;
+            while (scanner.CurrentTokenType != PdfTokenType.EOS && nextOs < stream.Length)
             {
-                continue;
-            }
+                var cur = scanner.GetOffset();
+                if (nextOs > cur) { scanner.Advance((int)(nextOs - cur)); cur = nextOs; }
+                nextOs = cur + 1;
+                scanner.ScanToToken(IndirectSequences.obj, 20);
+                var sl = scanner.ScanBackTokens(2, 20);
+                if (sl == -1)
+                {
+                    continue;
+                }
 
-            var os = scanner.GetOffset();
-            if (scanner.Peek() != PdfTokenType.NumericObj)
-            {
-                continue;
-            }
-            var on = scanner.GetCurrentObject().GetAs<PdfNumber>();
-            if (scanner.Peek() != PdfTokenType.NumericObj)
-            {
-                continue;
-            }
-            var gen = scanner.GetCurrentObject().GetAs<PdfNumber>();
-            if (scanner.Peek() != PdfTokenType.StartObj)
-            {
-                continue;
-            }
+                var os = scanner.GetOffset();
+                if (scanner.Peek() != PdfTokenType.NumericObj)
+                {
+                    continue;
+                }
+                var on = scanner.GetCurrentObject().GetAs<PdfNumber>();
+                if (scanner.Peek() != PdfTokenType.NumericObj)
+                {
+                    continue;
+                }
+                var gen = scanner.GetCurrentObject().GetAs<PdfNumber>();
+                if (scanner.Peek() != PdfTokenType.StartObj)
+                {
+                    continue;
+                }
 
-            scanner.SkipCurrent();
-            var ot = scanner.Peek();
+                scanner.SkipCurrent();
+                var ot = scanner.Peek();
 
-            found.Add(new ObjLocation
-            {
-                Reference = new XRef(on, gen),
-                Location = os,
-                ObjType = (PdfObjectType)ot,
-            });
+                found.Add(new ObjLocation
+                {
+                    Reference = new XRef(on, gen),
+                    Location = os,
+                    ObjType = (PdfObjectType)ot,
+                });
+            }
+            doc.searchedXRefs = found;
         }
-        doc.searchedXRefs = found;
+        finally
+        {
+            reader.Complete();
+        }
     }
 
     public static bool TryFindStreamEnd(ParsingContext ctx, XRefEntry xref, PdfName? filter, int predictedLength)
     {
         var startOs = xref.Offset + xref.KnownStreamStart;
-        var stream = xref.Source.GetStream(ctx, startOs);
+        using var stream = xref.Source.GetStream(ctx, startOs);
         var reader = ctx.Options.CreateReader(stream);
-        var scanner = new PipeScanner(ctx, reader);
-        if (!scanner.TrySkipToToken(IndirectSequences.endstream, 5))
+        try
         {
-            return false;
+            var scanner = new PipeScanner(ctx, reader);
+            if (!scanner.TrySkipToToken(IndirectSequences.endstream, 5))
+            {
+                return false;
+            }
+            var offset = scanner.GetOffset();
+            var sub = 0;
+            if (scanner.Reader.Consumed >= 2)
+            {
+                scanner.Reader.Rewind(2);
+                scanner.Reader.TryRead(out var b1);
+                scanner.Reader.TryRead(out var b2);
+                if (b1 == '\r' && b2 == '\n')
+                {
+                    sub = 2;
+                }
+                else if (b2 == '\n' || b2 == '\r')
+                {
+                    sub = 1;
+                }
+            }
+            else if (scanner.Reader.Consumed >= 1)
+            {
+                scanner.Reader.Rewind(1);
+                scanner.Reader.TryRead(out var b1);
+                if (b1 == '\n' || b1 == '\r')
+                {
+                    sub = 1;
+                }
+            }
+            xref.KnownStreamLength = Math.Max(0, (int)(offset - sub));
+            return true;
         }
-        scanner.Reader.Rewind(2);
-        scanner.Reader.TryRead(out var b1);
-        scanner.Reader.TryRead(out var b2);
-        var sub = 0;
-        if (b1 == '\r' && b2 == '\n')
+        finally
         {
-            sub = 2;
+            reader.Complete();
         }
-        else if (b2 == '\n')
-        {
-            sub = 1;
-        }
-        xref.KnownStreamLength = (int)(scanner.GetOffset() - sub);
-        reader.Complete();
-        return true;
     }
 
     /// <summary>
@@ -277,39 +319,47 @@ internal static class StructuralRepairs
     /// <returns></returns>
     public static (List<XRefEntry>, PdfDictionary) BuildFromRawData(ParsingContext ctx, Stream stream)
     {
-        var orig = ctx.Options.Eagerness;
-        ctx.Options.Eagerness = Eagerness.FullEager;
         var offsets = new List<XRefEntry>();
         var dicts = new List<PdfDictionary>();
         var pipe = ctx.Options.CreateReader(stream);
-        var scanner = new PipeScanner(ctx, pipe);
-        var start = 0;
-        while (true)
+        try
         {
-            if (!scanner.TrySkipToToken(IndirectSequences.obj, 40))
+            var scanner = new PipeScanner(ctx, pipe, Eagerness.FullEager);
+            var start = 0L;
+            while (true)
             {
-                break;
+                if (!scanner.TrySkipToToken(IndirectSequences.obj, 40))
+                {
+                    break;
+                }
+                var pos = scanner.GetStartOffset() + start;
+
+                var count = scanner.ScanBackTokens(2, 40);
+
+                AddCurrent(ctx, ref scanner, count, offsets, dicts, start);
+
+                var completedPipe = pipe;
+                pipe = null!;
+                completedPipe.Complete();
+                // special handling in case malformed dictionary / array made us read past obj
+                if (stream.Length <= pos)
+                {
+                    break;
+                }
+                start = pos + 1;
+                stream.Seek(start, SeekOrigin.Begin);
+                pipe = ctx.Options.CreateReader(stream);
+                scanner = new PipeScanner(ctx, pipe, Eagerness.FullEager);
             }
-            var pos = scanner.GetStartOffset() + start;
-
-            var count = scanner.ScanBackTokens(2, 40);
-
-            AddCurrent(ctx, ref scanner, count, offsets, dicts, start);
-
-            // special handling in case malformed dictionary / array made us read past obj
-            if (stream.Length == pos)
-            {
-                break;
-            }
-            start = (int)pos + 1;
-            stream.Seek(start, SeekOrigin.Begin);
-            pipe = ctx.Options.CreateReader(stream);
-            scanner = new PipeScanner(ctx, pipe);
+        }
+        finally
+        {
+            pipe?.Complete();
         }
 
         stream.Seek(0, SeekOrigin.Begin);
         pipe = ctx.Options.CreateReader(stream);
-        scanner = new PipeScanner(ctx, pipe);
+        var trailerScanner = new PipeScanner(ctx, pipe, Eagerness.FullEager);
         var trailer = new PdfDictionary();
         // TODO need determine ordering
         foreach (var dict in dicts)
@@ -319,26 +369,32 @@ internal static class StructuralRepairs
                 trailer[item.Key] = item.Value;
             }
         }
-        while (true)
+        try
         {
-            if (!scanner.TrySkipToToken(XRefParser.Trailer, 0))
+            while (true)
             {
-                break;
-            }
-            scanner.SkipCurrent(); // trailer
-            if (scanner.Peek() != PdfTokenType.DictionaryStart)
-            {
-                continue;
-            }
+                if (!trailerScanner.TrySkipToToken(XRefParser.Trailer, 0))
+                {
+                    break;
+                }
+                trailerScanner.SkipCurrent(); // trailer
+                if (trailerScanner.Peek() != PdfTokenType.DictionaryStart)
+                {
+                    continue;
+                }
 
-            var dict = scanner.GetCurrentObject().GetAs<PdfDictionary>();
-            // TODO need determine ordering
-            foreach (var item in dict)
-            {
-                trailer[item.Key] = item.Value;
+                var dict = trailerScanner.GetCurrentObject().GetAs<PdfDictionary>();
+                // TODO need determine ordering
+                foreach (var item in dict)
+                {
+                    trailer[item.Key] = item.Value;
+                }
             }
         }
-        ctx.Options.Eagerness = orig;
+        finally
+        {
+            pipe.Complete();
+        }
         return (offsets, trailer);
     }
 

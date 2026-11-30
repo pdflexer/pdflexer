@@ -26,19 +26,21 @@ internal struct ObjParseState
         for (var i=0;i<Bag.Count;i++)
         {
             var item = Bag[i];
-            if (item is PdfNumber num 
+            if ((item is PdfIntNumber || item is PdfLongNumber)
                 && i + 2 < Bag.Count
                 && Bag[i+1] is PdfIntNumber num2
                 && Bag[i+2] is IndirectRefToken)
             {
                 if (doc == null) { throw new PdfLexerException("Indirect reference found without source doc."); }
-                arr.Add(new ExistingIndirectRef(doc, (long)num, num2.Value));
+                long objNum = item is PdfIntNumber i1 ? i1.Value : ((PdfLongNumber)item).Value;
+                arr.Add(new ExistingIndirectRef(doc, objNum, num2.Value));
                 i+=2;
             } else
             {
                 arr.Add(item);
             }
         }
+        arr.ArrayModified = false;
         return arr;
     }
 
@@ -57,19 +59,21 @@ internal struct ObjParseState
                     name = nm;
                 } else
                 {
-                    ctx.Error($"Pdf dictionary was malformed, expected PdfName for key, got {item.Type}");
+                    var typeDesc = item is IndirectRefToken ? "R" : item.Type.ToString();
+                    ctx.Error($"Pdf dictionary was malformed, expected PdfName for key, got {typeDesc}");
                     continue;
                 }
             } else if (name != null)
             {
-                if (item is PdfNumber num 
+                if ((item is PdfIntNumber || item is PdfLongNumber)
                     && i + 2 < Bag.Count
                     && Bag[i+1] is PdfIntNumber num2
                     && Bag[i+2] is IndirectRefToken)
                 {
 
                     if (doc == null) { throw new PdfLexerException("Indirect reference found without source doc."); }
-                    dict[name] = new ExistingIndirectRef(doc, (long)num, num2.Value);
+                    long objNum = item is PdfIntNumber i1 ? i1.Value : ((PdfLongNumber)item).Value;
+                    dict[name] = new ExistingIndirectRef(doc, objNum, num2.Value);
                     i+=2;
                 } else
                 {

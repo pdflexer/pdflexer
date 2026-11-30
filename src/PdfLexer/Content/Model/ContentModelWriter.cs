@@ -82,7 +82,10 @@ internal class ContentModelWriter<T> where T : struct, IFloatingPoint<T>
                         off.Add(k);
                     }
                 }
-                ocgs.Add(k);
+                if (!ocgs.Contains(k))
+                {
+                    ocgs.Add(k);
+                }
             }
         }
     }

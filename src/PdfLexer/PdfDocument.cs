@@ -108,13 +108,17 @@ public sealed partial class PdfDocument : IDisposable
         CryptFilter = new CryptFilter(this);
     }
 
+    private bool _disposed;
+
     public void Dispose()
     {
-        if (Trailer == null) { return; } // disposed
+        if (_disposed) { return; } // disposed
+        _disposed = true;
         foreach (var item in disposables)
         {
             item.Dispose();
         }
+        disposables.Clear();
         Pages = null!;
         Catalog = null!;
         Trailer = null!;
@@ -145,7 +149,7 @@ public sealed partial class PdfDocument : IDisposable
 
     public void DeduplicateResources()
     {
-        var dedup = new Deduplication(this);
+        using var dedup = new Deduplication(this);
         dedup.RunDeduplication();
     }
 
@@ -176,8 +180,17 @@ public sealed partial class PdfDocument : IDisposable
         doc.UserPass = options?.UserPass;
         doc.OwnerPass = options?.OwnerPass;
         var source = new StreamDataSource(doc, data);
-        doc.Initialize(ctx, source);
-        return doc;
+        try
+        {
+            doc.Initialize(ctx, source);
+            return doc;
+        }
+        catch
+        {
+            doc.Dispose();
+            if (!source.Disposed) { source.Dispose(); }
+            throw;
+        }
     }
 
     /// <summary>
@@ -192,8 +205,17 @@ public sealed partial class PdfDocument : IDisposable
         var ctx = new ParsingContext(options);
         var doc = new PdfDocument();
         var source = new StreamDataSource(doc, data);
-        doc.Initialize(ctx, source);
-        return doc;
+        try
+        {
+            doc.Initialize(ctx, source);
+            return doc;
+        }
+        catch
+        {
+            doc.Dispose();
+            if (!source.Disposed) { source.Dispose(); }
+            throw;
+        }
     }
 
     /// <summary>
@@ -211,8 +233,17 @@ public sealed partial class PdfDocument : IDisposable
         doc.OwnerPass = options?.OwnerPass;
 
         var source = new StreamDataSource(doc, data);
-        doc.Initialize(ctx, source);
-        return doc;
+        try
+        {
+            doc.Initialize(ctx, source);
+            return doc;
+        }
+        catch
+        {
+            doc.Dispose();
+            if (!source.Disposed) { source.Dispose(); }
+            throw;
+        }
     }
 
     /// <summary>
@@ -228,8 +259,17 @@ public sealed partial class PdfDocument : IDisposable
         doc.UserPass = options?.UserPass;
         doc.OwnerPass = options?.OwnerPass;
         var source = new InMemoryDataSource(doc, data);
-        doc.Initialize(ctx, source);
-        return doc;
+        try
+        {
+            doc.Initialize(ctx, source);
+            return doc;
+        }
+        catch
+        {
+            doc.Dispose();
+            if (!source.Disposed) { source.Dispose(); }
+            throw;
+        }
     }
 
     /// <summary>
@@ -244,8 +284,17 @@ public sealed partial class PdfDocument : IDisposable
         var ctx = new ParsingContext(options);
         var doc = new PdfDocument();
         var source = new InMemoryDataSource(doc, data);
-        doc.Initialize(ctx, source);
-        return doc;
+        try
+        {
+            doc.Initialize(ctx, source);
+            return doc;
+        }
+        catch
+        {
+            doc.Dispose();
+            if (!source.Disposed) { source.Dispose(); }
+            throw;
+        }
     }
 
     /// <summary>
@@ -283,11 +332,28 @@ public sealed partial class PdfDocument : IDisposable
         catch (NotSupportedException)
         {
             var fs = File.OpenRead(file);
-            source = new StreamDataSource(doc, fs, false);
+            try
+            {
+                source = new StreamDataSource(doc, fs, false);
+            }
+            catch
+            {
+                fs.Dispose();
+                throw;
+            }
         }
 
-        doc.Initialize(ctx, source);
-        return doc;
+        try
+        {
+            doc.Initialize(ctx, source);
+            return doc;
+        }
+        catch
+        {
+            doc.Dispose();
+            if (!source.Disposed) { source.Dispose(); }
+            throw;
+        }
     }
 
 

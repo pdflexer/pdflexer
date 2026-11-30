@@ -8,10 +8,13 @@ internal class OutlineParser
 {
     private readonly PdfDocument _doc;
     private readonly Dictionary<IPdfObject, PdfPage> _pageMap;
+    private readonly HashSet<PdfDictionary> _visitedItems = new(ReferenceEqualityComparer.Instance);
+    private readonly int _maxDepth;
 
     public OutlineParser(PdfDocument doc)
     {
         _doc = doc;
+        _maxDepth = Math.Max(1, ParsingContext.Current.Options.MaxNestingDepth);
         _pageMap = new Dictionary<IPdfObject, PdfPage>();
         if (doc.Pages != null)
         {
@@ -30,7 +33,7 @@ internal class OutlineParser
             var root = new BookmarkNode { Title = "ROOT" };
             if (outlines.TryGetValue<PdfDictionary>(PdfName.First, out var first))
             {
-                parser.ParseSiblings(first, root);
+                parser.ParseSiblings(first, root, 0);
             }
             return root;
         }
@@ -38,12 +41,22 @@ internal class OutlineParser
         return null;
     }
 
-    private void ParseSiblings(PdfDictionary first, BookmarkNode parent)
+    private void ParseSiblings(PdfDictionary first, BookmarkNode parent, int depth)
     {
+        if (depth >= _maxDepth)
+        {
+            return;
+        }
+
         var current = first;
         while (current != null)
         {
-            var node = ParseItem(current);
+            if (!_visitedItems.Add(current))
+            {
+                break;
+            }
+
+            var node = ParseItem(current, depth);
             parent.Children.Add(node);
 
             if (current.TryGetValue<PdfDictionary>(PdfName.Next, out var next))
@@ -57,7 +70,7 @@ internal class OutlineParser
         }
     }
 
-    private BookmarkNode ParseItem(PdfDictionary item)
+    private BookmarkNode ParseItem(PdfDictionary item, int depth)
     {
         var node = new BookmarkNode();
         node.Title = item.GetOptionalValue<PdfString>(PdfName.Title)?.Value ?? "";
@@ -101,7 +114,24 @@ internal class OutlineParser
         // Color
         if (item.TryGetValue<PdfArray>(PdfName.C, out var cArr) && cArr.Count == 3)
         {
-            node.Color = cArr.Select(x => (double)(PdfNumber)x).ToArray();
+            var colors = new double[3];
+            var valid = true;
+            for (int i = 0; i < 3; i++)
+            {
+                if (cArr[i].Resolve() is PdfNumber num)
+                {
+                    colors[i] = (double)num;
+                }
+                else
+                {
+                    valid = false;
+                    break;
+                }
+            }
+            if (valid)
+            {
+                node.Color = colors;
+            }
         }
 
         // Style
@@ -118,16 +148,13 @@ internal class OutlineParser
         }
         else
         {
-            // Default to open if no children count specified? Or closed? 
-            // Spec says: "If the Count entry is missing, the element is considered to be closed." (Actually it says open if positive, closed if negative. Missing usually implies 0/none, but if it has children and missing, state is ambiguous. Let's default true.)
-            // Actually, usually Count is mandatory if there are children.
             node.IsOpen = true;
         }
 
         // Children
         if (item.TryGetValue<PdfDictionary>(PdfName.First, out var firstChild))
         {
-            ParseSiblings(firstChild, node);
+            ParseSiblings(firstChild, node, depth + 1);
         }
 
         return node;
@@ -145,15 +172,16 @@ internal class OutlineParser
 
         if (dest.Type == PdfObjectType.DictionaryObj)
         {
-            // Direct page dictionary?
             var dict = (PdfDictionary)dest;
             if (dict.GetOptionalValue<PdfName>(PdfName.TypeName) == PdfName.Page)
             {
                 return dict;
             }
 
-            // Or Destination array [Page /View ...]
-            // Actually Destination can be an array [PageRef /Fit ...]
+            if (dict.TryGetValue(PdfName.D, out var d))
+            {
+                dest = d.Resolve();
+            }
         }
 
         if (dest.Type == PdfObjectType.ArrayObj)
@@ -188,19 +216,24 @@ internal class OutlineParser
         {
             if (names.TryGetValue<PdfDictionary>(new PdfName("Dests"), out var destsTree))
             {
-                return ResolveInNameTree(destsTree, name);
+                return ResolveInNameTree(destsTree, name, new HashSet<PdfDictionary>(ReferenceEqualityComparer.Instance), 0);
             }
         }
 
         return null;
     }
 
-    private IPdfObject? ResolveInNameTree(PdfDictionary tree, string key)
+    private IPdfObject? ResolveInNameTree(PdfDictionary tree, string key, HashSet<PdfDictionary> visited, int depth)
     {
+        if (depth >= _maxDepth || !visited.Add(tree))
+        {
+            return null;
+        }
+
         if (tree.TryGetValue<PdfArray>(new PdfName("Limits"), out var limits) && limits.Count == 2)
         {
-            var min = limits[0] as PdfString;
-            var max = limits[1] as PdfString;
+            var min = limits[0].Resolve() as PdfString;
+            var max = limits[1].Resolve() as PdfString;
             if (min != null && max != null)
             {
                 if (string.CompareOrdinal(key, min.Value) < 0 || string.CompareOrdinal(key, max.Value) > 0)
@@ -214,7 +247,7 @@ internal class OutlineParser
         {
             for (int i = 0; i < names.Count - 1; i += 2)
             {
-                var k = names[i] as PdfString;
+                var k = names[i].Resolve() as PdfString;
                 if (k != null && k.Value == key)
                 {
                     return names[i + 1].Resolve();
@@ -229,7 +262,7 @@ internal class OutlineParser
                 var kidDict = kid.Resolve() as PdfDictionary;
                 if (kidDict != null)
                 {
-                    var result = ResolveInNameTree(kidDict, key);
+                    var result = ResolveInNameTree(kidDict, key, visited, depth + 1);
                     if (result != null) return result;
                 }
             }

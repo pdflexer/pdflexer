@@ -37,20 +37,22 @@ public class FormContent<T> : IContentGroup<T> where T : struct, IFloatingPoint<
     public PdfRect<T> GetBoundingBox()
     {
         var form = (XObjForm)Stream;
-        if (form.BBox == null)
+        var ctm = GraphicsState.CTM;
+        if (Stream.Dictionary.TryGetValue<PdfArray>(PdfName.Matrix, out var mtx, false) && mtx.Count >= 6)
         {
-            var x = GraphicsState.CTM.E;
-            var y = GraphicsState.CTM.F;
-            return new PdfRect<T>
-            {
-                LLx = x,
-                LLy = y,
-                URx = x + GraphicsState.CTM.A,
-                URy = y + GraphicsState.CTM.D
-            };
+            var fm = new GfxMatrix<T>(
+                FPC<T>.Util.FromPdfNumber<T>(mtx[0].GetAs<PdfNumber>()),
+                FPC<T>.Util.FromPdfNumber<T>(mtx[1].GetAs<PdfNumber>()),
+                FPC<T>.Util.FromPdfNumber<T>(mtx[2].GetAs<PdfNumber>()),
+                FPC<T>.Util.FromPdfNumber<T>(mtx[3].GetAs<PdfNumber>()),
+                FPC<T>.Util.FromPdfNumber<T>(mtx[4].GetAs<PdfNumber>()),
+                FPC<T>.Util.FromPdfNumber<T>(mtx[5].GetAs<PdfNumber>()));
+            ctm = fm * ctm;
         }
-        var bb = form.BBox.ToContentModel<T>();
-        return GraphicsState.CTM.GetTransformedBoundingBox(bb);
+        var bb = form.BBox != null && form.BBox.NativeObject.Count >= 4
+            ? form.BBox.ToContentModel<T>()
+            : new PdfRect<T> { LLx = T.Zero, LLy = T.Zero, URx = T.One, URy = T.One };
+        return ctm.GetTransformedBoundingBox(bb);
     }
 
     // not able to accurately get bounding box for form
@@ -73,7 +75,9 @@ public class FormContent<T> : IContentGroup<T> where T : struct, IFloatingPoint<
         {
             CTM = transformation * GraphicsState.CTM,
             Clipping = GraphicsState.Clipping == null ? null :
-                GraphicsState.Clipping.Select(x => { var c = x.ShallowClone(); c.TM = transformation * c.TM; return c; }).ToList()
+                GraphicsState.Clipping.Select(x => { var c = x.ShallowClone(); c.TM = transformation * c.TM; return c; }).ToList(),
+            ExtDict = GraphicsState.ExtDict == null ? null :
+                GraphicsState.ExtDict with { CTM = transformation * GraphicsState.ExtDict.CTM }
 
         };
     }
@@ -84,7 +88,9 @@ public class FormContent<T> : IContentGroup<T> where T : struct, IFloatingPoint<
         {
             CTM = GraphicsState.CTM * transformation,
             Clipping = GraphicsState.Clipping == null ? null :
-                GraphicsState.Clipping.Select(x => { var c = x.ShallowClone(); c.TM = c.TM * transformation; return c; }).ToList()
+                GraphicsState.Clipping.Select(x => { var c = x.ShallowClone(); c.TM = c.TM * transformation; return c; }).ToList(),
+            ExtDict = GraphicsState.ExtDict == null ? null :
+                GraphicsState.ExtDict with { CTM = GraphicsState.ExtDict.CTM * transformation }
 
         };
     }

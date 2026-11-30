@@ -14,7 +14,7 @@ namespace PdfLexer.Content;
 /// * first level is matched on computationally easy item (eg. stream length for images)
 /// * second level is a deep compare of object (very expensive) but only hit for objects matching first level
 /// </summary>
-internal class Deduplication
+internal class Deduplication : IDisposable
 {
     private readonly PdfDocument _doc;
     private readonly TreeHasher _hash;
@@ -25,12 +25,17 @@ internal class Deduplication
         _hash = new TreeHasher();
     }
 
+    public void Dispose() => _hash.Dispose();
+
     public void RunDeduplication()
     {
         foreach (var page in _doc.Pages)
         {
             seen = new HashSet<PdfDictionary>();
-            HandleResources(page.Resources);
+            if (page.NativeObject.TryGetValue<PdfDictionary>(PdfName.Resources, out var res, false))
+            {
+                HandleResources(res);
+            }
             var cnt = page.NativeObject.Get(PdfName.Contents)?.Resolve();
             if (cnt == null) { continue; }
             if (cnt.Type == PdfObjectType.ArrayObj)
@@ -162,7 +167,7 @@ internal class Deduplication
     private void HandleCS(PdfDictionary parent, PdfName key, PdfArray cs)
     {
         if (cs.Count == 0) { return; }
-        if (!(cs[0] is PdfName nm)) 
+        if (!(cs[0].Resolve() is PdfName nm)) 
         {
             return;
         }

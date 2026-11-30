@@ -9,7 +9,7 @@ internal class NameSerializer : ISerializer<PdfName>
     public void WriteToStream(PdfName obj, Stream stream) => WriteToStreamInternal(obj, stream);
     internal static void WriteToStreamInternal(PdfName obj, Stream stream)
     {
-        if (obj.Value.Length == 0) { stream.Write(Iso88591.GetBytes("/Empty")); return; }
+        if (obj.Value.Length == 0) { stream.WriteByte((byte)'/'); return; }
         if (obj.Value.Length < 50)
         {
             Span<byte> bytes = stackalloc byte[obj.Value.Length * 3+1];
@@ -19,9 +19,15 @@ internal class NameSerializer : ISerializer<PdfName>
         else
         {
             var buffer = ArrayPool<byte>.Shared.Rent(obj.Value.Length * 3+1);
-            var written = GetBytesInternal(obj, buffer);
-            stream.Write(buffer, 0, written);
-            ArrayPool<byte>.Shared.Return(buffer);
+            try
+            {
+                var written = GetBytesInternal(obj, buffer);
+                stream.Write(buffer, 0, written);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
         }
         return;
     }
@@ -35,7 +41,7 @@ internal class NameSerializer : ISerializer<PdfName>
             return WriteCached(obj, data);
         }
 
-        if (obj.Value.Length == 0) { Iso88591.GetBytes("/Empty").CopyTo(data); return 6; }
+        if (obj.Value.Length == 0) { data[0] = (byte)'/'; return 1; }
 
         if (data.Length < 150)
         {
@@ -45,11 +51,16 @@ internal class NameSerializer : ISerializer<PdfName>
         } else
         {
             var array = ArrayPool<char>.Shared.Rent(data.Length);
-            Span<char> buffer = array;
-            var count = ReplaceChars(obj, buffer);
-            var result = Iso88591.GetBytes(buffer.Slice(0, count), data);
-            ArrayPool<char>.Shared.Return(array);
-            return result;
+            try
+            {
+                Span<char> buffer = array;
+                var count = ReplaceChars(obj, buffer);
+                return Iso88591.GetBytes(buffer.Slice(0, count), data);
+            }
+            finally
+            {
+                ArrayPool<char>.Shared.Return(array);
+            }
         }
     }
 
@@ -60,13 +71,13 @@ internal class NameSerializer : ISerializer<PdfName>
         for (var i = 0; i < obj.Value.Length; i++)
         {
             var cc = obj.Value[i];
-            if (cc == (char)0 || cc == (char)9 || cc == (char)10 || cc == (char)12
-                || cc == (char)13 || cc == (char)32 || cc == '(' || cc == ')' || cc == '<'
+            if (cc < 0x21 || cc > 0x7E
+                || cc == '(' || cc == ')' || cc == '<'
                 || cc == '>' || cc == '[' || cc == ']' || cc == '{' || cc == '}' || cc == '/'
                 || cc == '%' || cc == '#')
             {
                 data[ci++] = '#';
-                var hex = ((int)cc).ToString("X2");
+                var hex = ((int)(cc & 0xFF)).ToString("X2");
                 data[ci++] = hex[0];
                 data[ci++] = hex[1];
             }

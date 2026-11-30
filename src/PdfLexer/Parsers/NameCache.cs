@@ -34,7 +34,33 @@ internal class NameCache
     }
     public void AddValue(ulong key, PdfName value)
     {
-        value.CacheValue = key;
+        if (Cache.Count >= 100_000)
+        {
+            return;
+        }
+        bool safe = true;
+        ulong check = key;
+        for (int i = 0; i < 8; i++)
+        {
+            byte b = (byte)(check & 0xFF);
+            if (b == 0)
+            {
+                break;
+            }
+            if (b < 0x21 || b > 0x7E
+                || b == (byte)'(' || b == (byte)')' || b == (byte)'<' || b == (byte)'>'
+                || b == (byte)'[' || b == (byte)']' || b == (byte)'{' || b == (byte)'}'
+                || b == (byte)'/' || b == (byte)'%' || b == (byte)'#')
+            {
+                safe = false;
+                break;
+            }
+            check >>= 8;
+        }
+        if (safe)
+        {
+            value.CacheValue = key;
+        }
         Cache[key] = value;
     }
 }

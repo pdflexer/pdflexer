@@ -119,16 +119,12 @@ public record struct GfxMatrix<T> where T : struct, IFloatingPoint<T>
             var y11 = B * rect.LLx + D * rect.URy + F; // top left
             var x22 = A * rect.URx + C * rect.LLy + E; // lower right
             var y22 = B * rect.URx + D * rect.LLy + F; // lower right
-            x1 = T.Min(x1, x11);
-            y1 = T.Min(y1, y11);
-            x2 = T.Max(x2, x22);
-            y2 = T.Max(y2, y22);
             return new PdfRect<T>
             {
-                LLx = T.Min(x1, x2),
-                LLy = T.Min(y1, y2),
-                URx = T.Max(x1, x2),
-                URy = T.Max(y1, y2)
+                LLx = T.Min(T.Min(x1, x2), T.Min(x11, x22)),
+                LLy = T.Min(T.Min(y1, y2), T.Min(y11, y22)),
+                URx = T.Max(T.Max(x1, x2), T.Max(x11, x22)),
+                URy = T.Max(T.Max(y1, y2), T.Max(y11, y22))
             };
         }
         else
@@ -215,7 +211,7 @@ public record struct GfxMatrix<T> where T : struct, IFloatingPoint<T>
                 return y > 0 ? 0 : 180;
             }
             var r = Math.Abs(x / y);
-            var segR = (180 * Math.PI) * Math.Atan(r);
+            var segR = (180 / Math.PI) * Math.Atan(r);
             var px = x > 0;
             var py = y > 0;
             return (px, py) switch

@@ -94,11 +94,12 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
         PdfOperatorType? clipping = null;
         List<TextContent<T>>? textClipping = null;
         TextContent<T>? currentText = null;
+        bool currentTextAtLineStart = false;
 
         PdfDictionary? lastForm = null;
         GfxMatrix<T> formStart = GraphicsState.CTM;
 
-        while (Scanner.Advance())
+        try { while (Scanner.Advance())
         {
             var nxt = Scanner.CurrentOperator;
 
@@ -118,6 +119,8 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                 case PdfOperatorType.BMC:
                     {
                         CompleteCurrent(GraphicsState, false);
+                        currentText = null;
+                        currentTextAtLineStart = false;
                         if (Scanner.TryGetCurrentOperation<T>(out var bmc))
                         {
                             var op = (BMC_Op<T>)bmc;
@@ -129,7 +132,9 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                     }
                 case PdfOperatorType.BDC:
                     {
-                        CompleteCurrent(GraphicsState);
+                        CompleteCurrent(GraphicsState, false);
+                        currentText = null;
+                        currentTextAtLineStart = false;
 
                         if (!Scanner.TryGetCurrentOperation<T>(out var bdc))
                         {
@@ -181,7 +186,9 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                     }
                 case PdfOperatorType.EMC:
                     {
-                        CompleteCurrent(GraphicsState);
+                        CompleteCurrent(GraphicsState, false);
+                        currentText = null;
+                        currentTextAtLineStart = false;
                         if (groupStack.Count > 0)
                         {
                             groupStack.Pop();
@@ -190,13 +197,17 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                     }
                 case PdfOperatorType.BX:
                     {
-                        CompleteCurrent(GraphicsState);
+                        CompleteCurrent(GraphicsState, false);
+                        currentText = null;
+                        currentTextAtLineStart = false;
                         bx = true;
                         continue;
                     }
                 case PdfOperatorType.EX:
                     {
-                        CompleteCurrent(GraphicsState);
+                        CompleteCurrent(GraphicsState, false);
+                        currentText = null;
+                        currentTextAtLineStart = false;
                         bx = false;
                         continue;
                     }
@@ -266,12 +277,14 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                         continue;
                     }
                 case PdfOperatorType.EOC:
-                    return content;
+
+        return content;
                 case PdfOperatorType.BT:
                     {
                         state = ParseState.Text;
                         BT_Op<T>.Value.Apply(ref GraphicsState);
                         currentText = null;
+                        currentTextAtLineStart = false;
                         var clip = GraphicsState.TextMode == 4
                                     || GraphicsState.TextMode == 5
                                     || GraphicsState.TextMode == 6
@@ -298,15 +311,12 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                                 || GraphicsState.TextMode == 7;
                             if (clip)
                             {
-                                textClipping = new List<TextContent<T>>();
-                            }
-                            else
-                            {
-                                textClipping = null;
+                                textClipping ??= new List<TextContent<T>>();
                             }
                             if ((prev == 7 || GraphicsState.TextMode == 7) && prev != GraphicsState.TextMode)
                             {
                                 currentText = null;
+                                currentTextAtLineStart = false;
                             }
                         }
                     }
@@ -315,6 +325,7 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                     CompleteCurrent(GraphicsState);
                     state = ParseState.Page;
                     currentText = null;
+                    currentTextAtLineStart = false;
                     if (textClipping != null)
                     {
                         var clip = GraphicsState.Clipping;
@@ -328,7 +339,7 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                         }
                         clip.AddRange(textClipping.Select(x => new TextClippingInfo<T>
                         {
-                            Glyphs = x.Segments[0].Glyphs.ToList(),
+                            Glyphs = x.Segments.SelectMany(s => s.Glyphs).ToList(),
                             TM = x.GraphicsState.CTM,
                             LineMatrix = x.LineMatrix,
                         }));
@@ -336,6 +347,7 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                         {
                             Clipping = clip
                         };
+                        textClipping = null;
                     }
                     continue;
                 case PdfOperatorType.Tf:
@@ -402,6 +414,7 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                             {
                                 GraphicsState = GraphicsState with { 
                                     ColorSpaceStroking = cs,
+                                    ColorStroking = null,
                                     // ColorSpaceStrokingModel = ColorSpace.Get(Context, cs, true)
                                 };
                             }
@@ -409,6 +422,7 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                             {
                                 GraphicsState = GraphicsState with { 
                                     ColorSpaceStroking = nm,
+                                    ColorStroking = null,
                                     // ColorSpaceStrokingModel = ColorSpace.Get(Context, nm, true)
                                 };
                             }
@@ -420,6 +434,7 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                             {
                                 GraphicsState = GraphicsState with { 
                                     ColorSpace = cs,
+                                    Color = null,
                                     // ColorSpaceModel = ColorSpace.Get(Context, cs, true)
                                 };
                             }
@@ -427,6 +442,7 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                             {
                                 GraphicsState = GraphicsState with { 
                                     ColorSpace = nm,
+                                    Color = null,
                                     // ColorSpaceModel = ColorSpace.Get(Context, nm, true)
                                 };
                             }
@@ -474,7 +490,10 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                                     {
                                         scn.Pattern = GetShiftedPattern(pattern, formStart);
                                     }
-                                    scn.Pattern = pattern;
+                                    else
+                                    {
+                                        scn.Pattern = pattern;
+                                    }
                                 }
                             }
                             else
@@ -505,6 +524,7 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                     {
                         if (Scanner.TryGetCurrentOperation<T>(out var pco))
                         {
+                            state = ParseState.Paths;
                             currentSubPath ??= NewSubPath(T.Zero, T.Zero, GraphicsState);
                             currentSubPath.Operations.Add((IPathCreatingOp<T>)pco);
                         }
@@ -617,6 +637,7 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                             gso.Apply(ref GraphicsState);
                         }
                         currentText = null;
+                        currentTextAtLineStart = false;
                         continue;
                     }
                 case PdfOperatorType.d0:
@@ -632,24 +653,28 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                             gso.Apply(ref GraphicsState);
                         }
                         currentText = null;
+                        currentTextAtLineStart = false;
                         continue;
                     }
                 case PdfOperatorType.singlequote:
                     {
                         // TODO error handling
                         var ops = Scanner.Scanner.GetOperands();
+                        if (ops.Count < 1) { continue; }
                         var op = ops[0];
                         T_Star_Op<T>.Value.Apply(ref GraphicsState);
+                        var startMatrix = GraphicsState.Text.TextMatrix;
                         var slice = Scanner.Scanner.Data.Slice(op.StartAt, op.Length);
                         var seg = CreateTextSegment(slice);
                         seg.CompatibilitySection = bx;
-                        if (currentText == null)
+                        if (currentText == null || !currentTextAtLineStart)
                         {
                             currentText = new TextContent<T>
                             {
                                 Segments = new List<TextSegment<T>> { seg },
-                                LineMatrix = GraphicsState.Text.TextLineMatrix
+                                LineMatrix = startMatrix
                             };
+                            currentTextAtLineStart = true;
                             if (GraphicsState.TextMode != 7)
                             {
                                 AddContent(currentText);
@@ -661,32 +686,38 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                             currentText.Segments.Add(seg);
                         }
 
-                        textClipping?.Add(new TextContent<T>
+                        if (textClipping != null && GraphicsState.TextMode >= 4 && GraphicsState.TextMode <= 7)
                         {
-                            Segments = new List<TextSegment<T>> { seg with { NewLine = false } },
-                            LineMatrix = GraphicsState.Text.TextLineMatrix
-                        });
+                            textClipping.Add(new TextContent<T>
+                            {
+                                Segments = new List<TextSegment<T>> { seg with { NewLine = false } },
+                                LineMatrix = startMatrix
+                            });
+                        }
                         continue;
                     }
                 case PdfOperatorType.doublequote:
                     {
                         // TODO error handling
                         var ops = Scanner.Scanner.GetOperands();
+                        if (ops.Count < 3) { continue; }
                         var aw = FPC<T>.Util.Parse<T>(Context, Scanner.Scanner.Data, ops[0]);
                         var ac = FPC<T>.Util.Parse<T>(Context, Scanner.Scanner.Data, ops[1]);
                         var op = ops[2];
                         var slice = Scanner.Scanner.Data.Slice(op.StartAt, op.Length);
                         GraphicsState = GraphicsState with { CharSpacing = ac, WordSpacing = aw };
                         T_Star_Op<T>.Value.Apply(ref GraphicsState);
+                        var startMatrix = GraphicsState.Text.TextMatrix;
                         var seg = CreateTextSegment(slice);
                         seg.CompatibilitySection = bx;
-                        if (currentText == null)
+                        if (currentText == null || !currentTextAtLineStart)
                         {
                             currentText = new TextContent<T>
                             {
                                 Segments = new List<TextSegment<T>> { seg },
-                                LineMatrix = GraphicsState.Text.TextLineMatrix
+                                LineMatrix = startMatrix
                             };
+                            currentTextAtLineStart = true;
                             if (GraphicsState.TextMode != 7)
                             {
                                 AddContent(currentText);
@@ -697,18 +728,23 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                             seg.NewLine = true;
                             currentText.Segments.Add(seg);
                         }
-                        textClipping?.Add(new TextContent<T>
+                        if (textClipping != null && GraphicsState.TextMode >= 4 && GraphicsState.TextMode <= 7)
                         {
-                            Segments = new List<TextSegment<T>> { seg with { NewLine = false } },
-                            LineMatrix = GraphicsState.Text.TextLineMatrix
-                        });
+                            textClipping.Add(new TextContent<T>
+                            {
+                                Segments = new List<TextSegment<T>> { seg with { NewLine = false } },
+                                LineMatrix = startMatrix
+                            });
+                        }
                         continue;
                     }
                 case PdfOperatorType.Tj:
                     {
                         // TODO error handling
                         var ops = Scanner.Scanner.GetOperands();
+                        if (ops.Count < 1) { continue; }
                         var op = ops[0];
+                        var startMatrix = GraphicsState.Text.TextMatrix;
                         var slice = Scanner.Scanner.Data.Slice(op.StartAt, op.Length);
                         var seg = CreateTextSegment(slice);
                         seg.CompatibilitySection = bx;
@@ -717,8 +753,9 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                             currentText = new TextContent<T>
                             {
                                 Segments = new List<TextSegment<T>> { seg },
-                                LineMatrix = GraphicsState.Text.TextLineMatrix
+                                LineMatrix = startMatrix
                             };
+                            currentTextAtLineStart = startMatrix == GraphicsState.Text.TextLineMatrix;
                             if (GraphicsState.TextMode != 7)
                             {
                                 AddContent(currentText);
@@ -728,11 +765,14 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                         {
                             currentText.Segments.Add(seg);
                         }
-                        textClipping?.Add(new TextContent<T>
+                        if (textClipping != null && GraphicsState.TextMode >= 4 && GraphicsState.TextMode <= 7)
                         {
-                            Segments = new List<TextSegment<T>> { seg with { } },
-                            LineMatrix = GraphicsState.Text.TextLineMatrix
-                        });
+                            textClipping.Add(new TextContent<T>
+                            {
+                                Segments = new List<TextSegment<T>> { seg with { } },
+                                LineMatrix = startMatrix
+                            });
+                        }
                         break;
                     }
                 case PdfOperatorType.TJ:
@@ -740,6 +780,7 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                         // TODO error handling
                         TJCache.Clear();
                         var ops = Scanner.Scanner.GetOperands();
+                        var startMatrix = GraphicsState.Text.TextMatrix;
                         var seg = new TextSegment<T>
                         {
                             Glyphs = new List<GlyphOrShift<T>>(),
@@ -767,8 +808,9 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                             currentText = new TextContent<T>
                             {
                                 Segments = new List<TextSegment<T>> { seg },
-                                LineMatrix = GraphicsState.Text.TextLineMatrix
+                                LineMatrix = startMatrix
                             };
+                            currentTextAtLineStart = startMatrix == GraphicsState.Text.TextLineMatrix;
                             if (GraphicsState.TextMode != 7)
                             {
                                 AddContent(currentText);
@@ -778,11 +820,14 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
                         {
                             currentText.Segments.Add(seg);
                         }
-                        textClipping?.Add(new TextContent<T>
+                        if (textClipping != null && GraphicsState.TextMode >= 4 && GraphicsState.TextMode <= 7)
                         {
-                            Segments = new List<TextSegment<T>> { seg with { } },
-                            LineMatrix = GraphicsState.Text.TextLineMatrix
-                        });
+                            textClipping.Add(new TextContent<T>
+                            {
+                                Segments = new List<TextSegment<T>> { seg with { } },
+                                LineMatrix = startMatrix
+                            });
+                        }
                         continue;
                     }
                 default:
@@ -794,6 +839,7 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
             }
         }
 
+        } finally { Scanner.Dispose(); }
         return content;
 
         void CompleteCurrent(GfxState<T> gs, bool reset = true)
@@ -807,11 +853,16 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
             }
             else if (state == ParseState.Paths)
             {
-                if (currentPath!.Closing == null && !reset)
+                if (currentPath == null || currentPath.Closing == null)
                 {
+                    if (reset)
+                    {
+                        currentPath = null;
+                        state = ParseState.Page;
+                    }
                     return; // allow changes before stroking to effect final op
                 }
-                if (currentPath!.Closing != n_Op<T>.Value)
+                if (currentPath.Closing != n_Op<T>.Value)
                 {
                     currentPath.GraphicsState = gs; // catch GS changes for final stroking
                     currentPath.CompatibilitySection = bx;
@@ -861,21 +912,23 @@ internal ref struct ContentModelParser<T> where T : struct, IFloatingPoint<T>
     private IPdfObject GetShiftedPattern(IPdfObject pattern, GfxMatrix<T> formStart)
     {
         pattern = pattern.Resolve();
-        var dict = pattern.Type == PdfObjectType.StreamObj ? (pattern as PdfStream)?.Dictionary : pattern as PdfDictionary;
+        var ps = pattern as PdfStream;
+        var dict = ps != null ? ps.Dictionary : pattern as PdfDictionary;
         if (dict == null) { return pattern; }
-        dict.TryGetValue<PdfArray>(PdfName.Matrix, out var mtx);
-        var m = new GfxMatrix<T>(
-            FPC<T>.Util.FromPdfNumber<T>(mtx[0].GetAs<PdfNumber>()),
-            FPC<T>.Util.FromPdfNumber<T>(mtx[1].GetAs<PdfNumber>()),
-            FPC<T>.Util.FromPdfNumber<T>(mtx[2].GetAs<PdfNumber>()),
-            FPC<T>.Util.FromPdfNumber<T>(mtx[3].GetAs<PdfNumber>()),
-            FPC<T>.Util.FromPdfNumber<T>(mtx[4].GetAs<PdfNumber>()),
-            FPC<T>.Util.FromPdfNumber<T>(mtx[5].GetAs<PdfNumber>())
-            );
+        var m = dict.TryGetValue<PdfArray>(PdfName.Matrix, out var mtx) && mtx.Count >= 6
+            ? new GfxMatrix<T>(
+                FPC<T>.Util.FromPdfNumber<T>(mtx[0].GetAs<PdfNumber>()),
+                FPC<T>.Util.FromPdfNumber<T>(mtx[1].GetAs<PdfNumber>()),
+                FPC<T>.Util.FromPdfNumber<T>(mtx[2].GetAs<PdfNumber>()),
+                FPC<T>.Util.FromPdfNumber<T>(mtx[3].GetAs<PdfNumber>()),
+                FPC<T>.Util.FromPdfNumber<T>(mtx[4].GetAs<PdfNumber>()),
+                FPC<T>.Util.FromPdfNumber<T>(mtx[5].GetAs<PdfNumber>())
+                )
+            : GfxMatrix<T>.Identity;
         var a = m * formStart;
         var dc = dict.CloneShallow();
         dc[PdfName.Matrix] = a.AsPdfArray();
-        return dc;
+        return ps != null ? new PdfStream(dc, ps.Contents) : dc;
     }
 
     private TextSegment<T> CreateTextSegment(ReadOnlySpan<byte> slice)

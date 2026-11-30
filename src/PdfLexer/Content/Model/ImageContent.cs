@@ -1,4 +1,4 @@
-﻿using PdfLexer.Writing;
+using PdfLexer.Writing;
 using System.Numerics;
 
 namespace PdfLexer.Content.Model;
@@ -28,15 +28,7 @@ public record class ImageContent<T> : IContentGroup<T>, ISinglePartCopy<T> where
 
     public PdfRect<T> GetBoundingBox()
     {
-        var x = GraphicsState.CTM.E;
-        var y = GraphicsState.CTM.F;
-        return new PdfRect<T>
-        {
-            LLx = x,
-            LLy = y,
-            URx = x + GraphicsState.CTM.A,
-            URy = y + GraphicsState.CTM.D
-        };
+        return GraphicsState.CTM.GetTransformedBoundingBox(new PdfRect<T> { LLx = T.Zero, LLy = T.Zero, URx = T.One, URy = T.One });
     }
 
     ISinglePartCopy<T> ISinglePartCopy<T>.Clone()

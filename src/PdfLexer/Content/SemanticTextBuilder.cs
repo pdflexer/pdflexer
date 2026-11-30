@@ -33,7 +33,7 @@ internal static class SemanticTextBuilder
     private static List<SemanticCharacter> ProjectCharacters(ParsingContext ctx, PdfPage page, SemanticPageSpace pageSpace)
     {
         var characters = new List<SemanticCharacter>();
-        var scanner = new TextScanner(ctx, page);
+        using var scanner = new TextScanner(ctx, page);
         var sequenceIndex = 0;
         while (scanner.Advance())
         {

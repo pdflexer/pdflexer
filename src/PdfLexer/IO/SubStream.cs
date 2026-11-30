@@ -15,6 +15,7 @@ internal class SubStream : Stream
         if (baseStream == null) throw new ArgumentNullException("baseStream");
         if (!baseStream.CanRead) throw new ArgumentException("can't read base stream");
         if (offset < 0) throw new ArgumentOutOfRangeException("offset");
+        if (length < 0) throw new ArgumentOutOfRangeException("length");
 
         this.baseStream = baseStream;
         this.length = length;
@@ -31,12 +32,46 @@ internal class SubStream : Stream
     }
     public override int Read(byte[] buffer, int offset, int count)
     {
+        CheckDisposed();
         long remaining = length - position;
         if (remaining <= 0) return 0;
         if (remaining < count) count = (int)remaining;
+        long target = subOffset + position;
+        if (baseStream.Position != target)
+        {
+            baseStream.Seek(target, SeekOrigin.Begin);
+        }
         int read = baseStream.Read(buffer, offset, count);
         position += read;
         return read;
+    }
+    public override int Read(Span<byte> buffer)
+    {
+        CheckDisposed();
+        long remaining = length - position;
+        if (remaining <= 0) return 0;
+        if (remaining < buffer.Length) buffer = buffer.Slice(0, (int)remaining);
+        long target = subOffset + position;
+        if (baseStream.Position != target)
+        {
+            baseStream.Seek(target, SeekOrigin.Begin);
+        }
+        int read = baseStream.Read(buffer);
+        position += read;
+        return read;
+    }
+    public override int ReadByte()
+    {
+        CheckDisposed();
+        if (position >= length) return -1;
+        long target = subOffset + position;
+        if (baseStream.Position != target)
+        {
+            baseStream.Seek(target, SeekOrigin.Begin);
+        }
+        int b = baseStream.ReadByte();
+        if (b >= 0) position++;
+        return b;
     }
     private void CheckDisposed()
     {
@@ -56,7 +91,7 @@ internal class SubStream : Stream
     }
     public override bool CanSeek
     {
-        get { return baseStream.CanSeek; }
+        get { return baseStream != null && baseStream.CanSeek; }
     }
     public override long Position
     {
@@ -64,18 +99,28 @@ internal class SubStream : Stream
         {
             return position;
         }
-        set { throw new NotSupportedException(); }
+        set
+        {
+            Seek(value, SeekOrigin.Begin);
+        }
     }
     public override long Seek(long offset, SeekOrigin origin)
     {
-        if (origin == SeekOrigin.Begin)
+        CheckDisposed();
+        long target = origin switch
         {
-            offset += subOffset;
+            SeekOrigin.Begin => offset,
+            SeekOrigin.Current => position + offset,
+            SeekOrigin.End => length + offset,
+            _ => throw new ArgumentOutOfRangeException(nameof(origin))
+        };
+        if (target < 0)
+        {
+            throw new IOException("Attempted to seek before the beginning of the stream.");
         }
-        var result = baseStream.Seek(offset, origin);
-        position = result - subOffset;
+        baseStream.Seek(subOffset + Math.Min(target, length), SeekOrigin.Begin);
+        position = target;
         return position;
-        
     }
     public override void SetLength(long value)
     {
@@ -83,17 +128,17 @@ internal class SubStream : Stream
     }
     public override void Flush()
     {
+        CheckDisposed();
         baseStream.Flush();
     }
     protected override void Dispose(bool disposing)
     {
-        // no op -> we reuse these
-    }
-
-    public void ActuallyDispose(bool disposing)
-    {
-        base.Dispose(disposing);
+        if (disposing && disposeMain)
+        {
+            baseStream?.Dispose();
+        }
         baseStream = null!;
+        base.Dispose(disposing);
     }
 
     public override void Write(byte[] buffer, int offset, int count)

@@ -8,7 +8,7 @@ namespace PdfLexer.Parsers.Structure;
 
 internal class XRefParser
 {
-    private const int XrefBackScan = 250;
+    private const int XrefBackScan = 1024;
     public static byte[] startxref = new byte[9] {
         (byte)'s',(byte)'t',(byte)'a',(byte)'r',(byte)'t',(byte)'x',(byte)'r',(byte)'e',(byte)'f'
     };
@@ -34,173 +34,299 @@ internal class XRefParser
         try
         {
             results = LoadCrossReference(pdf);
-            results.Refs.Reverse(); // oldest prev entries returned first... look into cleaning this up
         }
         catch (Exception e)
         {
             _ctx.Error("Error during crossref parsing: " + e.Message);
-            results = StructuralRepairs.BuildFromRawData(_ctx, pdf.GetStream(_ctx, 0));
+            using var str = pdf.GetStream(_ctx, 0);
+            results = StructuralRepairs.BuildFromRawData(_ctx, str);
         }
 
         var entries = new Dictionary<ulong, XRefEntry>();
+        var seenByObjNum = new Dictionary<int, ulong>();
+        Dictionary<int, List<ulong>>? extraByObjNum = null;
         foreach (var entry in results.Refs)
         {
-            entries[entry.Reference.GetId()] = entry;
+            var objNum = entry.Reference.ObjectNumber;
+            var id = entry.Reference.GetId();
+            if (entry.IsFree)
+            {
+                if (seenByObjNum.TryGetValue(objNum, out var prevId) && prevId != id)
+                {
+                    entries.Remove(prevId);
+                }
+                if (extraByObjNum != null && extraByObjNum.TryGetValue(objNum, out var extras))
+                {
+                    foreach (var exId in extras)
+                    {
+                        if (exId != id)
+                        {
+                            entries.Remove(exId);
+                        }
+                    }
+                    extras.Clear();
+                }
+                seenByObjNum[objNum] = id;
+            }
+            else
+            {
+                if (!seenByObjNum.TryGetValue(objNum, out var existingId))
+                {
+                    seenByObjNum[objNum] = id;
+                }
+                else if (existingId != id)
+                {
+                    extraByObjNum ??= new Dictionary<int, List<ulong>>();
+                    if (!extraByObjNum.TryGetValue(objNum, out var extras))
+                    {
+                        extras = new List<ulong>();
+                        extraByObjNum[objNum] = extras;
+                    }
+                    if (!extras.Contains(id))
+                    {
+                        extras.Add(id);
+                    }
+                }
+            }
+            entries[id] = entry;
         }
-        UpdateRefs(results.Refs);
+        UpdateRefs(entries.Values);
 
         pdf.Document.IsEncrypted = results.Trailer?.ContainsKey(PdfName.Encrypt) ?? false;
         return (entries, results.Trailer);
 
-        void UpdateRefs(List<XRefEntry> refs)
+        void UpdateRefs(IEnumerable<XRefEntry> refs)
         {
-            if (refs.Any())
+            foreach (var entry in refs)
             {
-                var ordered = refs.Where(x => x.Type == XRefType.Normal && !x.IsFree).OrderBy(x => x.Offset).ToList();
-                for (var i = 0; i < ordered.Count; i++)
+                if (entry.Type == XRefType.Normal && !entry.IsFree)
                 {
-                    var entry = ordered[i];
                     entry.Source = pdf;
-                    Debug.Assert(entry.Offset < pdf.TotalBytes);
-                    if (i + 1 < ordered.Count)
-                    {
-                        entry.MaxLength = (int)(ordered[i + 1].Offset - entry.Offset);
-                    }
                 }
-                for (var i = 0; i < ordered.Count; i++)
-                {
-                    // if two have same offset.. fix logic later
-                    if (i + 1 < ordered.Count && ordered[i].MaxLength == 0)
-                    {
-                        ordered[i].MaxLength = ordered[i + 1].MaxLength;
-                    }
-                }
-                ordered[^1].MaxLength = (int)(pdf.TotalBytes - ordered[^1].Offset - 1);
             }
+            var ordered = refs
+                .Where(x => x.Type == XRefType.Normal && !x.IsFree && x.Offset >= 0 && x.Offset < pdf.TotalBytes)
+                .OrderBy(x => x.Offset)
+                .ToList();
+            if (ordered.Count == 0)
+            {
+                return;
+            }
+            for (var i = 0; i < ordered.Count; i++)
+            {
+                var entry = ordered[i];
+                if (i + 1 < ordered.Count)
+                {
+                    long diff = ordered[i + 1].Offset - entry.Offset;
+                    entry.MaxLength = (int)Math.Min(int.MaxValue, diff);
+                }
+            }
+            for (var i = ordered.Count - 2; i >= 0; i--)
+            {
+                // if two have same offset.. propagate next max length backwards
+                if (ordered[i].MaxLength == 0)
+                {
+                    ordered[i].MaxLength = ordered[i + 1].MaxLength;
+                }
+            }
+            ordered[^1].MaxLength = (int)Math.Min(int.MaxValue, pdf.TotalBytes - ordered[^1].Offset);
         }
     }
 
-    // TODO clean this up
     internal (List<XRefEntry>, PdfDictionary) LoadCrossReference(IPdfDataSource source)
     {
-        var orig = _ctx.Options.Eagerness;
-        _ctx.Options.Eagerness = Eagerness.FullEager; // lazy objects don't currently work for sequencereader.. need to track offsets.
-        var readStart = source.TotalBytes - XrefBackScan;
-        if (readStart < 0)
+        if (source.TotalBytes == 0)
         {
-            readStart = 0;
+            throw new PdfLexerException("Empty PDF source.");
         }
 
-        var stream = source.GetStream(_ctx, readStart);
-        var pipe = _ctx.Options.CreateReader(stream);
-        var scanner = new PipeScanner(_ctx, pipe);
-        if (!scanner.TrySkipToToken(IndirectSequences.strartxref, 0))
+        long readStart = Math.Max(0, source.TotalBytes - XrefBackScan);
+        int readLen = (int)Math.Min(XrefBackScan, source.TotalBytes - readStart);
+        source.GetData(_ctx, readStart, readLen, out var tail);
+        long strStart = -1;
+        var searchSpan = tail;
+        while (true)
+        {
+            int idx = searchSpan.LastIndexOf(startxref);
+            if (idx < 0)
+            {
+                break;
+            }
+            bool boundaryBefore = idx == 0 || CommonUtil.IsDelimiterOrWhiteSpace(searchSpan[idx - 1]);
+            int after = idx + startxref.Length;
+            bool boundaryAfter = after < searchSpan.Length && CommonUtil.IsDelimiterOrWhiteSpace(searchSpan[after]);
+            if (boundaryBefore && boundaryAfter)
+            {
+                var tokStart = PdfSpanLexer.TryReadNextToken(searchSpan, out var nt, after, out var tokLen);
+                if (tokStart != -1 && nt == PdfTokenType.NumericObj)
+                {
+                    var num = _ctx.NumberParser.Parse(searchSpan, tokStart, tokLen);
+                    long val = num;
+                    if (val < 0 || val >= source.TotalBytes)
+                    {
+                        throw new PdfLexerException($"XRef offset larger than document size, {val} ({source.TotalBytes} size)");
+                    }
+                    strStart = val;
+                    break;
+                }
+            }
+            searchSpan = searchSpan.Slice(0, idx);
+        }
+        if (strStart < 0)
         {
             throw new PdfLexerException("Unable to find startxref token.");
         }
-        scanner.SkipCurrent();
-        var nt = scanner.Peek();
-        if (nt != PdfTokenType.NumericObj)
-        {
-            throw new PdfLexerException("Token following startxref was not numeric.");
-        }
-        var num = scanner.GetCurrentObject().GetAs<PdfNumber>();
-        if (num > source.TotalBytes)
-        {
-            throw new PdfLexerException($"XRef offset larger than document size, {num} ({source.TotalBytes} size)");
-        }
-        long strStart = num;
-        stream = source.GetStream(_ctx, strStart);
-        pipe = _ctx.Options.CreateReader(stream);
-        scanner = new PipeScanner(_ctx, pipe);
-        var result = scanner.Peek();
-        var entries = new List<XRefEntry>();
-        if (result == PdfTokenType.Xref)
-        {
-            HashSet<long> read = new HashSet<long> { strStart };
-            scanner.SkipCurrent();
-            var seq = scanner.ReadTo(Trailer);
 
-            GetEntries(seq.IsSingleSegment ? seq.FirstSpan : seq.ToArray(), entries);
+        var read = new HashSet<long>();
+        var sections = new List<List<XRefEntry>>();
+        PdfDictionary? original = null;
+        long nextOffset = strStart;
 
-            scanner.SkipExpected(PdfTokenType.Trailer);
-            var dict = scanner.GetCurrentObject().GetAs<PdfDictionary>();
-            var original = dict;
-            while (true)
+        while (read.Add(nextOffset))
+        {
+            var sectionEntries = new List<XRefEntry>();
+            using var stream = source.GetStream(_ctx, nextOffset);
+            var pipe = _ctx.Options.CreateReader(stream);
+            try
             {
-                if (!dict.TryGetValue<PdfNumber>(PdfName.Prev, out var lastOffset) || read.Contains(lastOffset))
+                var scanner = new PipeScanner(_ctx, pipe, Eagerness.FullEager);
+                var result = scanner.Peek();
+                if (result == PdfTokenType.Xref)
                 {
-                    break;
-                }
-                var offset = (long)lastOffset;
-                read.Add(offset);
-                stream = source.GetStream(_ctx, offset);
-                pipe = _ctx.Options.CreateReader(stream);
-                scanner = new PipeScanner(_ctx, pipe);
-                result = scanner.Peek();
-                if (result != PdfTokenType.Xref)
-                {
-                    throw new PdfLexerException("Prev entry did not point to xref token.");
-                }
-                scanner.SkipCurrent();
-                seq = scanner.ReadTo(Trailer);
-                GetEntries(seq.IsSingleSegment ? seq.FirstSpan : seq.ToArray(), entries);
-                scanner.SkipExpected(PdfTokenType.Trailer);
-                dict = scanner.GetCurrentObject().GetAs<PdfDictionary>();
-                foreach (var item in dict)
-                {
-                    if (!original.ContainsKey(item.Key))
+                    scanner.SkipCurrent();
+                    var seq = scanner.ReadTo(Trailer);
+
+                    GetEntries(seq.IsSingleSegment ? seq.FirstSpan : seq.ToArray(), sectionEntries);
+
+                    scanner.SkipExpected(PdfTokenType.Trailer);
+                    var dict = scanner.GetCurrentObject().GetAs<PdfDictionary>();
+                    if (original == null)
                     {
-                        original[item.Key] = item.Value;
+                        original = dict;
                     }
+                    else
+                    {
+                        foreach (var item in dict)
+                        {
+                            if (!original.ContainsKey(item.Key))
+                            {
+                                original[item.Key] = item.Value;
+                            }
+                        }
+                    }
+
+                    if (dict.TryGetValue<PdfNumber>(PdfName.XRefStm, out var xstmOffsetNum))
+                    {
+                        long xstmOffset = xstmOffsetNum;
+                        if (xstmOffset < 0 || xstmOffset >= source.TotalBytes)
+                        {
+                            _ctx.Error($"Invalid /XRefStm offset {xstmOffset} (document size {source.TotalBytes}).");
+                        }
+                        else if (read.Add(xstmOffset))
+                        {
+                            var xstmEntries = new List<XRefEntry>();
+                            try
+                            {
+                                ReadXRefStreamAt(xstmOffset, xstmEntries, mergeTrailer: false);
+                                var liveTableObjs = new HashSet<int>();
+                                foreach (var se in sectionEntries)
+                                {
+                                    if (!se.IsFree)
+                                    {
+                                        liveTableObjs.Add(se.Reference.ObjectNumber);
+                                    }
+                                }
+                                foreach (var xe in xstmEntries)
+                                {
+                                    if (!liveTableObjs.Contains(xe.Reference.ObjectNumber))
+                                    {
+                                        sectionEntries.Add(xe);
+                                    }
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                _ctx.Error($"Error parsing /XRefStm at {xstmOffset}: {ex.Message}");
+                            }
+                        }
+                    }
+
+                    sections.Add(sectionEntries);
+
+                    if (!dict.TryGetValue<PdfNumber>(PdfName.Prev, out var prevOffsetNum))
+                    {
+                        break;
+                    }
+                    long prevOffset = prevOffsetNum;
+                    if (prevOffset < 0 || prevOffset >= source.TotalBytes)
+                    {
+                        throw new PdfLexerException($"Invalid /Prev xref offset {prevOffset} (document size {source.TotalBytes}).");
+                    }
+                    nextOffset = prevOffset;
+                }
+                else if (result == PdfTokenType.NumericObj)
+                {
+                    var dict = ParseXRefStream(ref scanner, nextOffset, sectionEntries);
+                    if (original == null)
+                    {
+                        original = dict;
+                    }
+                    else
+                    {
+                        foreach (var item in dict)
+                        {
+                            if (!original.ContainsKey(item.Key))
+                            {
+                                original[item.Key] = item.Value;
+                            }
+                        }
+                    }
+
+                    sections.Add(sectionEntries);
+
+                    var oss = dict.GetOptionalValue<PdfNumber>(PdfName.Prev);
+                    if (oss == null)
+                    {
+                        break;
+                    }
+                    long prevOffset = oss;
+                    if (prevOffset < 0 || prevOffset >= source.TotalBytes)
+                    {
+                        throw new PdfLexerException($"Invalid /Prev xref offset {prevOffset} (document size {source.TotalBytes}).");
+                    }
+                    nextOffset = prevOffset;
+                }
+                else
+                {
+                    throw new PdfLexerException("Invalid token found at xref offset: " + result);
                 }
             }
-            _ctx.Options.Eagerness = orig;
-            return (entries, original);
-        }
-        else if (result == PdfTokenType.NumericObj)
-        {
-            HashSet<long> read = new HashSet<long> { strStart };
-            PdfNumber? oss = null;
-
-            PdfDictionary? original = null;
-            while (true)
+            finally
             {
-                var on = scanner.GetCurrentObject().GetAs<PdfNumber>(); // objnum
-                var gen = scanner.GetCurrentObject().GetAs<PdfNumber>(); // gen
-                scanner.SkipCurrent(); // R
+                pipe.Complete();
+            }
+        }
 
-                var xref = new XRef(gen, on);
+        var entries = new List<XRefEntry>();
+        for (int s = sections.Count - 1; s >= 0; s--)
+        {
+            entries.AddRange(sections[s]);
+        }
+        return (entries, original ?? new PdfDictionary());
 
-                var dt = scanner.Peek();
-                if (dt != PdfTokenType.DictionaryStart)
+        void ReadXRefStreamAt(long offset, List<XRefEntry> targetEntries, bool mergeTrailer)
+        {
+            using var xStream = source.GetStream(_ctx, offset);
+            var xPipe = _ctx.Options.CreateReader(xStream);
+            try
+            {
+                var xScanner = new PipeScanner(_ctx, xPipe, Eagerness.FullEager);
+                if (xScanner.Peek() != PdfTokenType.NumericObj)
                 {
-                    throw new PdfLexerException("Xref offset pointed to object that was not dictionary.");
+                    throw new PdfLexerException($"Token that /XRefStm entry pointed to at {offset} was not numeric.");
                 }
-
-                var dict = scanner.GetCurrentObject().GetAs<PdfDictionary>();
-
-                var nxt = scanner.Peek();
-                if (nxt != PdfTokenType.StartStream)
-                {
-                    throw new PdfLexerException("Xref offset pointed to dictionary that did not have stream.");
-                }
-                scanner.SkipCurrent();
-
-                var len = dict.GetRequiredValue<PdfNumber>(PdfName.Length);
-
-                PdfStreamContents contents = new PdfExistingStreamContents(source, strStart + scanner.GetOffset(), len, xref.GetId());
-
-                contents.Filters = dict.GetOptionalValue<IPdfObject>(PdfName.Filter);
-                contents.DecodeParams = dict.GetOptionalValue<IPdfObject>(PdfName.DecodeParms);
-                var str = new PdfStream(dict, contents);
-                var data = str.Contents.GetDecodedData();
-
-                var index = dict.GetOptionalValue<PdfArray>(PdfName.Index);
-                AddEntries(data, dict.GetRequiredValue<PdfArray>(PdfName.W), index, entries);
-                oss = dict.GetOptionalValue<PdfNumber>(PdfName.Prev);
-
-                if (original != null)
+                var dict = ParseXRefStream(ref xScanner, offset, targetEntries);
+                if (mergeTrailer && original != null)
                 {
                     foreach (var item in dict)
                     {
@@ -209,33 +335,52 @@ internal class XRefParser
                             original[item.Key] = item.Value;
                         }
                     }
-                } else
-                {
-                    original = dict;
-                }
-                if (oss == null || read.Contains(oss))
-                {
-                    _ctx.Options.Eagerness = orig;
-                    return (entries, original);
-                }
-
-                read.Add(oss);
-
-                stream = source.GetStream(_ctx, oss);
-                strStart = oss;
-                pipe = _ctx.Options.CreateReader(stream);
-                scanner = new PipeScanner(_ctx, pipe);
-                result = scanner.Peek();
-                if (result != PdfTokenType.NumericObj)
-                {
-                    // TODO handle mixed XREf
-                    throw new PdfLexerException($"Token that /Prev entry pointed to at {strStart} was not a numeric, expected N N obj. Got: " + result);
                 }
             }
+            finally
+            {
+                xPipe.Complete();
+            }
         }
-        else
+
+        PdfDictionary ParseXRefStream(ref PipeScanner scanner, long streamObjStart, List<XRefEntry> targetEntries)
         {
-            throw new PdfLexerException("Invalid token found at xref offset: " + result);
+            var on = scanner.GetCurrentObject().GetAs<PdfNumber>(); // objnum
+            var gen = scanner.GetCurrentObject().GetAs<PdfNumber>(); // gen
+            scanner.SkipCurrent(); // obj
+
+            var xref = new XRef(on, gen);
+
+            var dt = scanner.Peek();
+            if (dt != PdfTokenType.DictionaryStart)
+            {
+                throw new PdfLexerException("Xref offset pointed to object that was not dictionary.");
+            }
+
+            var dict = scanner.GetCurrentObject().GetAs<PdfDictionary>();
+
+            var nxt = scanner.Peek();
+            if (nxt != PdfTokenType.StartStream)
+            {
+                throw new PdfLexerException("Xref offset pointed to dictionary that did not have stream.");
+            }
+            scanner.SkipCurrent();
+
+            var len = dict.GetRequiredValue<PdfNumber>(PdfName.Length);
+            if ((int)len < 0)
+            {
+                throw new PdfLexerException($"Invalid negative XRef stream /Length: {(int)len}");
+            }
+
+            PdfStreamContents contents = new PdfExistingStreamContents(source, streamObjStart + scanner.GetOffset(), len, xref.GetId());
+            contents.Filters = dict.GetOptionalValue<IPdfObject>(PdfName.Filter);
+            contents.DecodeParams = dict.GetOptionalValue<IPdfObject>(PdfName.DecodeParms);
+            var str = new PdfStream(dict, contents);
+            var data = str.Contents.GetDecodedData();
+
+            var index = dict.GetOptionalValue<PdfArray>(PdfName.Index);
+            AddEntries(data, dict.GetRequiredValue<PdfArray>(PdfName.W), index, targetEntries);
+            return dict;
         }
     }
 
@@ -246,49 +391,69 @@ internal class XRefParser
         AddEntries(data, stream.Dictionary.GetRequiredValue<PdfArray>(PdfName.W), index, entries);
     }
 
-
-
     private void AddEntries(Span<byte> xd, PdfArray w, PdfArray? index, List<XRefEntry> entries)
     {
+        if (w.Count < 3)
+        {
+            throw new PdfLexerException("XRef stream /W array must have at least 3 elements.");
+        }
         int l1 = w[0].GetAs<PdfNumber>();
         int l2 = w[1].GetAs<PdfNumber>();
         int l3 = w[2].GetAs<PdfNumber>();
+        if (l1 < 0 || l1 > 8 || l2 < 0 || l2 > 8 || l3 < 0 || l3 > 8)
+        {
+            throw new PdfLexerException($"Invalid XRef stream /W widths: [{l1} {l2} {l3}]");
+        }
         var lt = l1 + l2 + l3;
+        if (lt == 0)
+        {
+            throw new PdfLexerException("XRef stream /W widths cannot all be zero.");
+        }
         var recCount = xd.Length / lt;
-        var section = 0;
-        var sectionObjectStart = 0;
-        var sectionCount = 0;
+        var total = 0;
+
         if (index == null)
         {
-            sectionObjectStart = 0;
-            sectionCount = recCount;
+            ProcessSection(xd, l1, l2, l3, lt, recCount, entries, ref total, 0, recCount);
         }
         else
         {
-            sectionObjectStart = (int)index[0].GetAs<PdfNumber>();
-            sectionCount = (int)index[1].GetAs<PdfNumber>();
+            for (int p = 0; p + 1 < index.Count && total < recCount; p += 2)
+            {
+                int sectionObjectStart = (int)index[p].GetAs<PdfNumber>();
+                int sectionCount = (int)index[p + 1].GetAs<PdfNumber>();
+                if (sectionCount < 0)
+                {
+                    throw new PdfLexerException($"Invalid negative XRef /Index section count: {sectionCount}");
+                }
+                if (sectionCount == 0)
+                {
+                    continue;
+                }
+                ProcessSection(xd, l1, l2, l3, lt, recCount, entries, ref total, sectionObjectStart, sectionCount);
+            }
         }
 
-        var total = 0;
-        while (total < recCount)
+        static void ProcessSection(Span<byte> xd, int l1, int l2, int l3, int lt, int recCount, List<XRefEntry> entries, ref int total, int sectionObjectStart, int sectionCount)
         {
-            for (var i = 0; i < sectionCount; i++)
+            int toRead = Math.Min(sectionCount, recCount - total);
+            for (var i = 0; i < toRead; i++)
             {
                 var os = lt * total;
-                var f1t = 0;
+                long f1t = l1 == 0 ? 1 : 0;
                 for (var b = 0; b < l1; b++)
                 {
-                    f1t += xd[os + b] << (l1 - 1 - b) * 8;
+                    f1t = (f1t << 8) | xd[os + b];
                 }
-                var f2t = 0;
+                long f2t = 0;
                 for (var b = 0; b < l2; b++)
                 {
-                    f2t += xd[os + l1 + b] << (l2 - 1 - b) * 8;
+                    f2t = (f2t << 8) | xd[os + l1 + b];
                 }
-                var f3t = 0;
+                long f3t = 0;
                 for (var b = 0; b < l3; b++)
                 {
-                    f3t += xd[os + l1 + l2 + b] << (l3 - 1 - b) * 8;
+                    f3t = (f3t << 8) | xd[os + l1 + l2 + b];
                 }
                 switch (f1t)
                 {
@@ -299,8 +464,8 @@ internal class XRefParser
                             Type = XRefType.Normal,
                             Reference = new XRef
                             {
-                                ObjectNumber = f2t,
-                                Generation = f3t
+                                ObjectNumber = sectionObjectStart + i,
+                                Generation = (int)f3t
                             }
                         });
                         break;
@@ -313,7 +478,7 @@ internal class XRefParser
                             Reference = new XRef
                             {
                                 ObjectNumber = sectionObjectStart + i,
-                                Generation = f3t
+                                Generation = (int)f3t
                             }
                         });
                         break;
@@ -322,8 +487,8 @@ internal class XRefParser
                         {
                             IsFree = false,
                             Type = XRefType.Compressed,
-                            ObjectStreamNumber = f2t,
-                            ObjectIndex = f3t,
+                            ObjectStreamNumber = (int)f2t,
+                            ObjectIndex = (int)f3t,
                             Reference = new XRef
                             {
                                 ObjectNumber = sectionObjectStart + i,
@@ -338,13 +503,6 @@ internal class XRefParser
 
                 total++;
             }
-            section++;
-            if (index != null && section * 2 < index.Count - 1)
-            {
-                sectionObjectStart = (int)index[section * 2].GetAs<PdfNumber>();
-                sectionCount = (int)index[section * 2 + 1].GetAs<PdfNumber>();
-            }
-
         }
     }
 
@@ -400,7 +558,6 @@ internal class XRefParser
         {
             throw CommonUtil.DisplayDataErrorException(data, startPos, "Bad xref entry");
         }
-        Debug.Assert(length == 10, "Xref offset is 10 bytes");
         var num1 = _ctx.NumberParser.Parse(data, first, length);
 
         var second = PdfSpanLexer.TryReadNextToken(data, out type, first + length, out length);
@@ -408,11 +565,14 @@ internal class XRefParser
         {
             throw CommonUtil.DisplayDataErrorException(data, startPos, "Bad xref entry");
         }
-        Debug.Assert(length == 5, "Xref gen number is 5 bytes");
         var num2 = _ctx.NumberParser.Parse(data, second, length);
 
         var pos = second + length;
         CommonUtil.SkipWhiteSpace(data, ref pos);
+        if (pos >= data.Length)
+        {
+            throw CommonUtil.DisplayDataErrorException(data, startPos, "Truncated xref entry");
+        }
 
         bool isFree = false;
         var b = data[pos];
@@ -429,24 +589,41 @@ internal class XRefParser
             throw CommonUtil.DisplayDataErrorException(data, startPos, "Bad xref entry");
         }
 
-        if (!(num1 is PdfLongNumber ln))
+        long offset;
+        if (num1 is PdfLongNumber ln)
         {
-            throw CommonUtil.DisplayDataErrorException(data, startPos, "Bad xref entry, offset not long");
+            offset = ln.Value;
         }
-        if (!(num2 is PdfIntNumber intNum))
+        else if (num1 is PdfIntNumber i1)
         {
-            throw CommonUtil.DisplayDataErrorException(data, startPos, "Bad xref entry, generation not int");
+            offset = i1.Value;
+        }
+        else
+        {
+            throw CommonUtil.DisplayDataErrorException(data, startPos, "Bad xref entry, offset not integer");
+        }
+
+        int gen;
+        if (num2 is PdfIntNumber intNum)
+        {
+            gen = intNum.Value;
+        }
+        else if (num2 is PdfLongNumber lg)
+        {
+            gen = (int)lg.Value;
+        }
+        else
+        {
+            throw CommonUtil.DisplayDataErrorException(data, startPos, "Bad xref entry, generation not integer");
         }
 
         nextPos = pos + 1;
         CommonUtil.SkipWhiteSpace(data, ref nextPos);
-        // TODO: add logging
-        // Debug.Assert(nextPos - pos == 3, "nextPos - pos == 3, 2 EOL chars");
 
         return new XRefEntry
         {
-            Offset = ln.Value,
-            Reference = new XRef(objectNumber, intNum.Value),
+            Offset = offset,
+            Reference = new XRef(objectNumber, gen),
             IsFree = isFree
         };
     }

@@ -76,7 +76,7 @@ public class ParsingContext : IDisposable
         DictionaryParser = new DictionaryParser(this);
         NameParser = new NameParser(this);
         NumberParser = new NumberParser(this);
-        DecimalParser = new DecimalParser();
+        DecimalParser = new DecimalParser(this);
         StringParser = new StringParser(this);
         XRefParser = new XRefParser(this);
         NestedParser = new NestedParser(this);
@@ -264,11 +264,12 @@ public class ParsingContext : IDisposable
         return Type1Font.CreateReadable(this, dict);
     }
 
+    private readonly HashSet<(int docId, ulong id)> _activeResolutions = new();
+
     internal IPdfObject GetIndirectObject(PdfDocument doc, XRef xref) => GetIndirectObject(doc, xref.GetId());
 
     internal IPdfObject GetIndirectObject(PdfDocument doc, ulong id)
     {
-        CurrentReference = id;
         if (doc.IndirectCache.TryGetValue(id, out var weak) && weak.TryGetTarget(out var cached))
         {
             return cached;
@@ -281,24 +282,48 @@ public class ParsingContext : IDisposable
             return PdfNull.Value;
         }
 
-        if (value.Type == XRefType.Compressed && value.Source == null)
+        var key = (doc.DocumentId, id);
+        if (!_activeResolutions.Add(key))
         {
-            try
-            {
-                LoadObjectStream(doc, value);
-            }
-            catch (PdfLexerException ex)
-            {
-                Error($"Error loading object stream, return null obj: " + ex.Message);
-                return PdfNull.Value;
-            }
+            Error($"Cyclic indirect object reference detected: {XRef.FromId(id)}");
+            return PdfNull.Value;
         }
 
-        var obj = value.GetObject(this);
-        doc.IndirectCache[id] = new WeakReference<IPdfObject>(obj);
-        doc.IndirectLookup.AddOrUpdate(obj, value);
+        var prevRef = CurrentReference;
+        var prevSource = CurrentSource;
+        var prevOffset = CurrentOffset;
+        try
+        {
+            CurrentReference = id;
+            if (value.Type == XRefType.Compressed && value.Source == null)
+            {
+                try
+                {
+                    LoadObjectStream(doc, value);
+                }
+                catch (PdfLexerException ex)
+                {
+                    Error($"Error loading object stream, return null obj: " + ex.Message);
+                    return PdfNull.Value;
+                }
+            }
 
-        return obj;
+            var obj = value.GetObject(this);
+            doc.IndirectCache[id] = new WeakReference<IPdfObject>(obj);
+            if (!ReferenceEquals(obj, PdfNull.Value) && obj is not PdfBoolean)
+            {
+                doc.IndirectLookup.AddOrUpdate(obj, value);
+            }
+
+            return obj;
+        }
+        finally
+        {
+            _activeResolutions.Remove(key);
+            CurrentReference = prevRef;
+            CurrentSource = prevSource;
+            CurrentOffset = prevOffset;
+        }
     }
 
     
@@ -310,28 +335,76 @@ public class ParsingContext : IDisposable
             return;
         }
 
-        var stream = GetIndirectObject(doc, XRef.GetId(entry.ObjectStreamNumber, 0)).GetAs<PdfStream>();
-        var start = stream.Dictionary.GetRequiredValue<PdfNumber>(PdfName.First);
+        var streamObj = GetIndirectObject(doc, XRef.GetId(entry.ObjectStreamNumber, 0));
+        if (streamObj is not PdfStream stream)
+        {
+            throw new PdfLexerException($"Object stream {entry.ObjectStreamNumber} was {streamObj.Type} instead of Stream.");
+        }
+        int start = stream.Dictionary.GetRequiredValue<PdfNumber>(PdfName.First);
+        int count = stream.Dictionary.GetRequiredValue<PdfNumber>(PdfName.N);
+        if (start < 0 || count < 0)
+        {
+            throw new PdfLexerException($"Invalid object stream header values: /First={start}, /N={count}.");
+        }
 
         IPdfDataSource? source;
         if (Options.LowMemoryMode)
         {
-            // TODO allow streams for offsets
-            var data = ArrayPool<byte>.Shared.Rent(start);
-            var decodedStream = stream.Contents.GetDecodedStream();
-            var str = GetTemporaryStream();
-            decodedStream.CopyTo(str);
-            str.Seek(0, SeekOrigin.Begin);
-            str.FillArray(data, start);
-            Span<byte> spanned = data;
-            var os = GetOffsets(spanned.Slice(0, start), stream.Dictionary.GetRequiredValue<PdfNumber>(PdfName.N));
-            ArrayPool<byte>.Shared.Return(data);
-            source = new ObjectStreamFileDataSource(doc, entry.ObjectStreamNumber, str, os, start);
+            using var decodedStream = stream.Contents.GetDecodedStream();
+            Stream? str = null;
+            byte[]? data = null;
+            try
+            {
+                str = GetTemporaryStream();
+                decodedStream.CopyTo(str);
+                if (start > str.Length)
+                {
+                    throw new PdfLexerException($"Object stream /First ({start}) exceeds decoded stream length ({str.Length}).");
+                }
+                if (count > start)
+                {
+                    throw new PdfLexerException($"Object stream /N ({count}) exceeds header size /First ({start}).");
+                }
+                List<int> os;
+                if (start > 0)
+                {
+                    str.Seek(0, SeekOrigin.Begin);
+                    data = ArrayPool<byte>.Shared.Rent(start);
+                    str.FillArray(data, start);
+                    os = GetOffsets(data.AsSpan(0, start), count, str.Length - start);
+                }
+                else
+                {
+                    os = new List<int>();
+                }
+                source = new ObjectStreamFileDataSource(doc, entry.ObjectStreamNumber, str, os, start);
+                str = null;
+            }
+            catch
+            {
+                str?.Dispose();
+                throw;
+            }
+            finally
+            {
+                if (data != null)
+                {
+                    ArrayPool<byte>.Shared.Return(data);
+                }
+            }
         }
         else
         {
             var data = stream.Contents.GetDecodedData();
-            var os = GetOffsets(data, stream.Dictionary.GetRequiredValue<PdfNumber>(PdfName.N));
+            if (start > data.Length)
+            {
+                throw new PdfLexerException($"Object stream /First ({start}) exceeds decoded stream length ({data.Length}).");
+            }
+            if (count > start)
+            {
+                throw new PdfLexerException($"Object stream /N ({count}) exceeds header size /First ({start}).");
+            }
+            var os = GetOffsets(data.AsSpan(0, start), count, data.Length - start);
             source = new ObjectStreamDataSource(doc, entry.ObjectStreamNumber, data, os, start);
         }
 
@@ -341,15 +414,47 @@ public class ParsingContext : IDisposable
         entry.Source = source;
     }
 
-    private List<int> GetOffsets(ReadOnlySpan<byte> data, int count)
+    private List<int> GetOffsets(ReadOnlySpan<byte> data, int count, long maxContentLength)
     {
-        var offsets = new List<int>(count);
+        if (count < 0)
+        {
+            throw new PdfLexerException($"Negative object stream /N count: {count}.");
+        }
+        var capacity = Math.Min(count, Math.Max(0, data.Length / 2));
+        var offsets = new List<int>(capacity);
         var c = 0;
         var scanner = new Scanner(this, data, 0);
         while (c < count)
         {
+            if (scanner.Peek() == PdfTokenType.EOS)
+            {
+                Error($"Object stream header ended early at entry {c} of {count}.");
+                break;
+            }
             scanner.SkipObject(); // don't use object numbers currently
-            offsets.Add(scanner.GetCurrentObject().GetAs<PdfNumber>());
+            if (scanner.Peek() == PdfTokenType.EOS)
+            {
+                Error($"Object stream header ended early before offset at entry {c} of {count}.");
+                break;
+            }
+            var obj = scanner.GetCurrentObject();
+            if (obj is not PdfNumber num)
+            {
+                Error($"Invalid object stream offset token {obj.Type} at entry {c}.");
+                offsets.Add(-1);
+                c++;
+                continue;
+            }
+            long offset = num;
+            if (offset < 0 || offset > maxContentLength || offset > int.MaxValue)
+            {
+                Error($"Invalid object stream offset {offset} (max {maxContentLength}).");
+                offsets.Add(-1);
+            }
+            else
+            {
+                offsets.Add((int)offset);
+            }
             c++;
         }
         return offsets;
@@ -363,28 +468,44 @@ public class ParsingContext : IDisposable
             // this shouldn't happen -> bug
             throw new ApplicationException($"GetStreamOfContents called on non stream: {xref.Reference.ObjectNumber} {xref.Reference.Generation}");
         }
+        long streamStart = xref.Offset + xref.KnownStreamStart;
         if (xref.KnownStreamLength > 0)
         {
-            return xref.Source.GetDataAsStream(this, xref.Offset + xref.KnownStreamStart, xref.KnownStreamLength);
+            return xref.Source.GetDataAsStream(this, streamStart, xref.KnownStreamLength);
         }
-        var stream = xref.Source.GetStream(this, xref.Offset + xref.KnownStreamStart + predictedLength);
-        var reader = Options.CreateReader(stream);
-        var scanner = new PipeScanner(this, reader);
-        var nxt = scanner.Peek();
-        reader.Complete();
+        PdfTokenType nxt = PdfTokenType.EOS;
+        long probePos = streamStart + (long)predictedLength;
+        if (predictedLength >= 0 && probePos >= streamStart && probePos <= xref.Source.TotalBytes)
+        {
+            using var stream = xref.Source.GetStream(this, probePos);
+            var reader = Options.CreateReader(stream);
+            try
+            {
+                var scanner = new PipeScanner(this, reader);
+                nxt = scanner.Peek();
+            }
+            finally
+            {
+                reader.Complete();
+            }
+        }
         if (nxt == PdfTokenType.EndStream)
         {
             xref.KnownStreamLength = predictedLength;
-            return xref.Source.GetDataAsStream(this, xref.Offset + xref.KnownStreamStart, xref.KnownStreamLength);
+            return xref.Source.GetDataAsStream(this, streamStart, xref.KnownStreamLength);
         }
         Error($"Stream did not end with endstream: {xref.Reference.ObjectNumber} {xref.Reference.Generation}");
         if (!StructuralRepairs.TryFindStreamEnd(this, xref, filter, predictedLength))
         {
-            xref.KnownStreamLength = predictedLength;
+            long maxAvailable = Math.Max(0L, xref.Source.TotalBytes - streamStart);
+            xref.KnownStreamLength = (int)Math.Clamp((long)predictedLength, 0L, Math.Min((long)int.MaxValue, maxAvailable));
             Error($"Unable to find endstream, using provided length");
         }
-        Error($"Found endstream in contents, using repaired length: {xref.KnownStreamLength}");
-        return xref.Source.GetDataAsStream(this, xref.Offset + xref.KnownStreamStart, xref.KnownStreamLength);
+        else
+        {
+            Error($"Found endstream in contents, using repaired length: {xref.KnownStreamLength}");
+        }
+        return xref.Source.GetDataAsStream(this, streamStart, xref.KnownStreamLength);
     }
 
     internal void FillGlyphsFromRawString<T>(GfxState<T> state, ReadOnlySpan<byte> data, List<GlyphOrShift<T>> glyphs) where T : struct, IFloatingPoint<T>
@@ -398,10 +519,16 @@ public class ParsingContext : IDisposable
         else
         {
             var rented = ArrayPool<byte>.Shared.Rent(data.Length);
-            ReadOnlySpan<byte> spanned = rented;
-            var l = StringParser.ConvertBytes(data, rented);
-            FillGlyphsNoReset(state, spanned.Slice(0, l), glyphs);
-            ArrayPool<byte>.Shared.Return(rented);
+            try
+            {
+                ReadOnlySpan<byte> spanned = rented;
+                var l = StringParser.ConvertBytes(data, rented);
+                FillGlyphsNoReset(state, spanned.Slice(0, l), glyphs);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
         }
     }
 
@@ -426,7 +553,7 @@ public class ParsingContext : IDisposable
         return state.Font.GetGlyph(data, pos, out info);
     }
 
-    internal IPdfObject GetPdfItem(PdfObjectType type, in ReadOnlySequence<byte> data)
+    internal IPdfObject GetPdfItem(PdfObjectType type, in ReadOnlySequence<byte> data, Eagerness? eagerness = null)
     {
         // NOTE: this is on used during XRef Parsing -> no decryption support
         switch (type)
@@ -450,11 +577,11 @@ public class ParsingContext : IDisposable
                 }
             case PdfObjectType.DictionaryObj:
                 {
-                    return DictionaryParser.Parse(in data);
+                    return DictionaryParser.Parse(in data, eagerness);
                 }
             case PdfObjectType.ArrayObj:
                 {
-                    return ArrayParser.Parse(in data);
+                    return ArrayParser.Parse(in data, eagerness);
                 }
             case PdfObjectType.StringObj:
                 {
@@ -470,12 +597,12 @@ public class ParsingContext : IDisposable
 
     // review this, seems wasteful to scan twice
     // some paths don't need to know length
-    internal PdfObject GetPdfItem(ReadOnlySpan<byte> data, int start, out int length, PdfDocument? doc)
+    internal PdfObject GetPdfItem(ReadOnlySpan<byte> data, int start, out int length, PdfDocument? doc, Eagerness? eagerness = null)
     {
         var orig = start;
         length = GetCompleteLength(data, ref start, out var type);
 
-        var item = GetKnownPdfItem(type, data, start, length, doc);
+        var item = GetKnownPdfItem(type, data, start, length, doc, eagerness);
         length = length + start - orig;
         return item;
     }
@@ -496,13 +623,13 @@ public class ParsingContext : IDisposable
         if (type == PdfTokenType.ArrayStart)
         {
             var ea = next + length;
-            NestedUtil.AdvanceToArrayEnd(data, ref ea, out _);
+            NestedUtil.AdvanceToArrayEnd(data, ref ea, out _, Options.MaxNestingDepth);
             length = ea - next;
         }
         else if (type == PdfTokenType.DictionaryStart)
         {
             var ed = next + length;
-            NestedUtil.AdvanceToDictEnd(data, ref ed, out _);
+            NestedUtil.AdvanceToDictEnd(data, ref ed, out _, Options.MaxNestingDepth);
             length = ed - next;
         }
         start = next;
@@ -510,7 +637,7 @@ public class ParsingContext : IDisposable
         return length;
     }
 
-    internal PdfObject GetKnownPdfItem(PdfObjectType type, ReadOnlySpan<byte> data, int start, int length, PdfDocument? doc)
+    internal PdfObject GetKnownPdfItem(PdfObjectType type, ReadOnlySpan<byte> data, int start, int length, PdfDocument? doc, Eagerness? eagerness = null)
     {
         switch (type)
         {
@@ -528,7 +655,7 @@ public class ParsingContext : IDisposable
                 return StringParser.Parse(data, start, length);
             case PdfObjectType.DictionaryObj:
             case PdfObjectType.ArrayObj:
-                return (PdfObject)NestedParser.ParseNestedItem(doc, data, start, out _); // TODO lazy support?
+                return (PdfObject)NestedParser.ParseNestedItem(doc, data, start, out _, eagerness); // TODO lazy support?
         }
         throw new NotImplementedException($"Pdf Object type {type} was passed for parsing but is not known.");
     }

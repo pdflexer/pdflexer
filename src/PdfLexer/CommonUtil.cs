@@ -67,7 +67,7 @@ internal static class CommonUtil
         {
             total += read;
         }
-        if (total != requiredBytes)
+        if (total != requiredBytes + offset)
         {
             // for (var i=total; i < requiredBytes; i++)
             // {
@@ -138,177 +138,302 @@ internal static class CommonUtil
         RecursiveLoad(obj.NativeObject);
         return obj;
     }
-    public static void RecursiveLoad(IPdfObject obj) => RecursiveLoad(obj, new HashSet<object>());
-    internal static void RecursiveLoad(IPdfObject obj, HashSet<object> refStack)
+    public static void RecursiveLoad(IPdfObject obj) => RecursiveLoad(obj, new HashSet<object>(ReferenceEqualityComparer.Instance), 0, Math.Max(1, ParsingContext.Current.Options.MaxNestingDepth));
+    internal static void RecursiveLoad(IPdfObject obj, HashSet<object> refStack, int depth = 0, int maxDepth = 128)
     {
-        if (obj is PdfIndirectRef ir)
-        {
-            obj = ir.GetObject();
-        }
+        var stack = new Stack<IPdfObject>();
+        stack.Push(obj);
 
-        if (refStack.Contains(obj))
+        while (stack.Count > 0)
         {
-            return;
-        }
+            var current = stack.Pop();
 
-        switch (obj)
-        {
-            case PdfLazyObject lz:
-                obj = lz.Resolve();
-                RecursiveLoad(obj, refStack);
-                break;
-            case PdfStream str:
+            if (current is PdfIndirectRef ir)
+            {
+                if (!refStack.Add(ir))
                 {
-                    refStack.Add(obj);
-                    RecursiveLoad(str.Dictionary, refStack);
-                    var ms = new MemoryStream();
-                    using var data = str.Contents.GetEncodedData();
-                    data.CopyTo(ms);
-                    var f = str.Contents.Filters;
-                    var fp = str.Contents.DecodeParams;
-                    str.Contents = new PdfByteArrayStreamContents(ms.ToArray());
-                    str.Contents.Filters = f;
-                    str.Contents.DecodeParams = fp;
-                    break;
+                    continue;
                 }
-            case PdfDictionary dict:
-                refStack.Add(obj);
-                dict.TryGetValue<PdfName>(PdfName.TypeName, out var type, false);
-                foreach (var (k, v) in dict)
+                current = ir.GetObject();
+            }
+
+            if (current is PdfLazyObject lz)
+            {
+                if (!refStack.Add(lz))
                 {
-                    if (type == PdfName.Page && k == PdfName.Parent)
+                    continue;
+                }
+                current = lz.Resolve();
+            }
+
+            if (refStack.Contains(current))
+            {
+                continue;
+            }
+
+            switch (current)
+            {
+                case PdfStream str:
                     {
-                        // continue;
+                        refStack.Add(current);
+                        stack.Push(str.Dictionary);
+                        var ms = new MemoryStream();
+                        using var data = str.Contents.GetEncodedData();
+                        data.CopyTo(ms);
+                        var f = str.Contents.Filters;
+                        var fp = str.Contents.DecodeParams;
+                        var newContents = new PdfByteArrayStreamContents(ms.ToArray());
+                        newContents.Filters = f;
+                        newContents.DecodeParams = fp;
+                        str.Contents = newContents;
+                        break;
                     }
-                    RecursiveLoad(v, refStack);
-                }
-                break;
-            case PdfArray array:
-                refStack.Add(obj);
-                foreach (var v in array)
-                {
-                    RecursiveLoad(v, refStack);
-                }
-                break;
-            default:
-                break;
+                case PdfDictionary dict:
+                    refStack.Add(current);
+                    foreach (var (_, v) in dict)
+                    {
+                        stack.Push(v);
+                    }
+                    break;
+                case PdfArray array:
+                    refStack.Add(current);
+                    for (int i = array.Count - 1; i >= 0; i--)
+                    {
+                        stack.Push(array[i]);
+                    }
+                    break;
+                default:
+                    break;
+            }
         }
     }
 
-
-    internal static void Recurse(IPdfObject obj, HashSet<PdfIndirectRef> refStack, Action<IPdfObject, PdfIndirectRef?> pre, Action<IPdfObject, PdfIndirectRef?> post, bool ordered = false, PdfIndirectRef? irRef = null)
+    private enum RecurseFrameKind : byte
     {
-        if (obj is PdfIndirectRef irf && refStack.Contains(irf))
+        Visit,
+        Post,
+        ExitContainer
+    }
+
+    private readonly struct RecurseFrame
+    {
+        public readonly RecurseFrameKind Kind;
+        public readonly IPdfObject Obj;
+        public readonly PdfIndirectRef? IrRef;
+        public readonly int DirectDepth;
+
+        public RecurseFrame(RecurseFrameKind kind, IPdfObject obj, PdfIndirectRef? irRef, int directDepth)
+        {
+            Kind = kind;
+            Obj = obj;
+            IrRef = irRef;
+            DirectDepth = directDepth;
+        }
+    }
+
+    private static void PushDictChildren(Stack<RecurseFrame> stack, PdfDictionary dict, int childDepth, bool ordered, List<IPdfObject> scratch)
+    {
+        if (dict.Count == 0)
         {
             return;
         }
-
-        pre(obj, irRef);
-
-        switch (obj)
+        int start = scratch.Count;
+        if (ordered)
         {
-            case PdfIndirectRef ir:
-                refStack.Add(ir);
-                obj = ir.GetObject();
-                Recurse(obj, refStack, pre, post, ordered, ir);
-                return;
-            case PdfLazyObject lz:
-                obj = lz.Resolve();
-                Recurse(obj, refStack, pre, post, ordered);
-                break;
-            case PdfStream str:
-                DoDict(str.Dictionary);
-                break;
-            case PdfDictionary dict:
-                DoDict(dict);
-                break;
-            case PdfArray array:
-                foreach (var v in array)
-                {
-                    Recurse(v, refStack, pre, post, ordered);
-                }
-                break;
-            default:
-                break;
-        }
-
-        post(obj, irRef);
-
-        void DoDict(PdfDictionary d)
-        {
-            if (ordered)
+            foreach (var k in dict.Keys.OrderBy(x => x.Value))
             {
-                foreach (var k in d.Keys.OrderBy(x => x.Value))
-                {
-                    Recurse(d[k], refStack, pre, post, ordered);
-                }
-
+                scratch.Add(dict[k]);
             }
-            else
+        }
+        else
+        {
+            foreach (var v in dict.Values)
             {
-                foreach (var v in d.Values)
-                {
-                    Recurse(v, refStack, pre, post, ordered);
-                }
+                scratch.Add(v);
+            }
+        }
+        for (int i = scratch.Count - 1; i >= start; i--)
+        {
+            stack.Push(new RecurseFrame(RecurseFrameKind.Visit, scratch[i], null, childDepth));
+        }
+        scratch.RemoveRange(start, scratch.Count - start);
+    }
 
+    internal static void Recurse(IPdfObject obj, HashSet<PdfIndirectRef> refStack, Action<IPdfObject, PdfIndirectRef?> pre, Action<IPdfObject, PdfIndirectRef?> post, bool ordered = false, PdfIndirectRef? irRef = null)
+    {
+        var maxDepth = Math.Max(1, ParsingContext.Current.Options.MaxNestingDepth);
+        var activeContainers = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        var stack = new Stack<RecurseFrame>();
+        var scratch = new List<IPdfObject>();
+        stack.Push(new RecurseFrame(RecurseFrameKind.Visit, obj, irRef, 0));
+
+        while (stack.Count > 0)
+        {
+            var frame = stack.Pop();
+            if (frame.Kind == RecurseFrameKind.ExitContainer)
+            {
+                activeContainers.Remove(frame.Obj);
+                continue;
+            }
+            if (frame.Kind == RecurseFrameKind.Post)
+            {
+                post(frame.Obj, frame.IrRef);
+                continue;
+            }
+
+            if (frame.DirectDepth >= maxDepth)
+            {
+                throw new PdfLexerException($"Maximum nesting depth ({maxDepth}) exceeded.");
+            }
+            if (frame.Obj is PdfIndirectRef irf && refStack.Contains(irf))
+            {
+                continue;
+            }
+
+            pre(frame.Obj, frame.IrRef);
+
+            switch (frame.Obj)
+            {
+                case PdfIndirectRef ir:
+                    refStack.Add(ir);
+                    stack.Push(new RecurseFrame(RecurseFrameKind.Visit, ir.GetObject(), ir, 0));
+                    continue;
+                case PdfLazyObject lz:
+                    {
+                        var resolved = lz.Resolve();
+                        stack.Push(new RecurseFrame(RecurseFrameKind.Post, resolved, frame.IrRef, frame.DirectDepth));
+                        stack.Push(new RecurseFrame(RecurseFrameKind.Visit, resolved, null, frame.DirectDepth));
+                        continue;
+                    }
+                case PdfStream str:
+                    stack.Push(new RecurseFrame(RecurseFrameKind.Post, frame.Obj, frame.IrRef, frame.DirectDepth));
+                    if (activeContainers.Add(str.Dictionary))
+                    {
+                        stack.Push(new RecurseFrame(RecurseFrameKind.ExitContainer, str.Dictionary, null, 0));
+                        PushDictChildren(stack, str.Dictionary, frame.DirectDepth + 1, ordered, scratch);
+                    }
+                    break;
+                case PdfDictionary dict:
+                    stack.Push(new RecurseFrame(RecurseFrameKind.Post, frame.Obj, frame.IrRef, frame.DirectDepth));
+                    if (activeContainers.Add(dict))
+                    {
+                        stack.Push(new RecurseFrame(RecurseFrameKind.ExitContainer, dict, null, 0));
+                        PushDictChildren(stack, dict, frame.DirectDepth + 1, ordered, scratch);
+                    }
+                    break;
+                case PdfArray array:
+                    stack.Push(new RecurseFrame(RecurseFrameKind.Post, frame.Obj, frame.IrRef, frame.DirectDepth));
+                    if (activeContainers.Add(array))
+                    {
+                        stack.Push(new RecurseFrame(RecurseFrameKind.ExitContainer, array, null, 0));
+                        for (int i = array.Count - 1; i >= 0; i--)
+                        {
+                            stack.Push(new RecurseFrame(RecurseFrameKind.Visit, array[i], null, frame.DirectDepth + 1));
+                        }
+                    }
+                    break;
+                default:
+                    post(frame.Obj, frame.IrRef);
+                    break;
             }
         }
     }
 
     internal static void Recurse(IPdfObject obj, HashSet<PdfIndirectRef> refStack, Func<IPdfObject, bool> skip, Action<IPdfObject, PdfIndirectRef?> objWork, bool ordered = false, PdfIndirectRef? irRef = null)
     {
-        if (skip(obj) || (obj is PdfIndirectRef irf && refStack.Contains(irf)))
-        {
-            return;
-        }
+        var maxDepth = Math.Max(1, ParsingContext.Current.Options.MaxNestingDepth);
+        var activeContainers = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        var stack = new Stack<RecurseFrame>();
+        var scratch = new List<IPdfObject>();
+        stack.Push(new RecurseFrame(RecurseFrameKind.Visit, obj, irRef, 0));
 
-        switch (obj)
+        while (stack.Count > 0)
         {
-            case PdfIndirectRef ir:
-                refStack.Add(ir);
-                obj = ir.GetObject();
-                Recurse(obj, refStack, skip, objWork, ordered, ir);
-                return;
-            case PdfLazyObject lz:
-                obj = lz.Resolve();
-                Recurse(obj, refStack, skip, objWork, ordered);
-                break;
-            case PdfStream str:
-                DoDict(str.Dictionary);
-                break;
-            case PdfDictionary dict:
-                DoDict(dict);
-                break;
-            case PdfArray array:
-                foreach (var v in array)
-                {
-                    Recurse(v, refStack, skip, objWork, ordered);
-                }
-                break;
-            default:
-                break;
-        }
-
-        objWork(obj, irRef);
-
-        void DoDict(PdfDictionary d)
-        {
-            if (ordered)
+            var frame = stack.Pop();
+            if (frame.Kind == RecurseFrameKind.ExitContainer)
             {
-                foreach (var k in d.Keys.OrderBy(x => x.Value))
-                {
-                    Recurse(d[k], refStack, skip, objWork, ordered);
-                }
-
+                activeContainers.Remove(frame.Obj);
+                continue;
             }
-            else
+            if (frame.Kind == RecurseFrameKind.Post)
             {
-                foreach (var v in d.Values)
-                {
-                    Recurse(v, refStack, skip, objWork, ordered);
-                }
-
+                objWork(frame.Obj, frame.IrRef);
+                continue;
             }
+
+            if (frame.DirectDepth >= maxDepth)
+            {
+                throw new PdfLexerException($"Maximum nesting depth ({maxDepth}) exceeded.");
+            }
+            if (skip(frame.Obj) || (frame.Obj is PdfIndirectRef irf && refStack.Contains(irf)))
+            {
+                continue;
+            }
+
+            switch (frame.Obj)
+            {
+                case PdfIndirectRef ir:
+                    refStack.Add(ir);
+                    stack.Push(new RecurseFrame(RecurseFrameKind.Visit, ir.GetObject(), ir, 0));
+                    continue;
+                case PdfLazyObject lz:
+                    {
+                        var resolved = lz.Resolve();
+                        stack.Push(new RecurseFrame(RecurseFrameKind.Post, resolved, frame.IrRef, frame.DirectDepth));
+                        stack.Push(new RecurseFrame(RecurseFrameKind.Visit, resolved, null, frame.DirectDepth));
+                        continue;
+                    }
+                case PdfStream str:
+                    stack.Push(new RecurseFrame(RecurseFrameKind.Post, frame.Obj, frame.IrRef, frame.DirectDepth));
+                    if (activeContainers.Add(str.Dictionary))
+                    {
+                        stack.Push(new RecurseFrame(RecurseFrameKind.ExitContainer, str.Dictionary, null, 0));
+                        PushDictChildren(stack, str.Dictionary, frame.DirectDepth + 1, ordered, scratch);
+                    }
+                    break;
+                case PdfDictionary dict:
+                    stack.Push(new RecurseFrame(RecurseFrameKind.Post, frame.Obj, frame.IrRef, frame.DirectDepth));
+                    if (activeContainers.Add(dict))
+                    {
+                        stack.Push(new RecurseFrame(RecurseFrameKind.ExitContainer, dict, null, 0));
+                        PushDictChildren(stack, dict, frame.DirectDepth + 1, ordered, scratch);
+                    }
+                    break;
+                case PdfArray array:
+                    stack.Push(new RecurseFrame(RecurseFrameKind.Post, frame.Obj, frame.IrRef, frame.DirectDepth));
+                    if (activeContainers.Add(array))
+                    {
+                        stack.Push(new RecurseFrame(RecurseFrameKind.ExitContainer, array, null, 0));
+                        for (int i = array.Count - 1; i >= 0; i--)
+                        {
+                            stack.Push(new RecurseFrame(RecurseFrameKind.Visit, array[i], null, frame.DirectDepth + 1));
+                        }
+                    }
+                    break;
+                default:
+                    objWork(frame.Obj, frame.IrRef);
+                    break;
+            }
+        }
+    }
+
+    private readonly struct PageTreeFrame
+    {
+        public readonly PdfDictionary Dict;
+        public readonly PdfDictionary? Resources;
+        public readonly PdfArray? MediaBox;
+        public readonly PdfArray? CropBox;
+        public readonly PdfNumber? Rotate;
+        public readonly ExistingIndirectRef? Irf;
+
+        public PageTreeFrame(PdfDictionary dict, PdfDictionary? resources, PdfArray? mediabox, PdfArray? cropbox, PdfNumber? rotate, ExistingIndirectRef? irf)
+        {
+            Dict = dict;
+            Resources = resources;
+            MediaBox = mediabox;
+            CropBox = cropbox;
+            Rotate = rotate;
+            Irf = irf;
         }
     }
 
@@ -317,95 +442,114 @@ internal static class CommonUtil
     /// </summary>
     /// <param name="dict">Pdf catalog.</param>
     /// <returns>Page dictionaries.</returns>
-    public static IEnumerable<PdfPage> EnumeratePageTree(PdfDictionary dict) => EnumeratePages(dict, null, null, null, null, null, new HashSet<object>());
+    public static IEnumerable<PdfPage> EnumeratePageTree(PdfDictionary dict) => EnumeratePages(dict, null, null, null, null, null, new HashSet<object>(ReferenceEqualityComparer.Instance), 0, Math.Max(1, ParsingContext.Current.Options.MaxNestingDepth));
     internal static IEnumerable<PdfPage> EnumeratePages(PdfDictionary dict,
         PdfDictionary? resources, PdfArray? mediabox, PdfArray? cropbox, PdfNumber? rotate, ExistingIndirectRef? irf,
-        HashSet<object> read)
+        HashSet<object> read, int depth = 0, int maxDepth = 0)
     {
-        // Inheritible items if not provided in page dict:
-        // Resources required (dictionary)
-        // MediaBox required (rectangle)
-        // CropBox => default to MediaBox (rectangle)
-        // Rotate (integer)
-        read.Add(dict);
-        var type = dict.Get<PdfName>(PdfName.TypeName);
-        if (type == null) { yield break; }
-        switch (type.Value)
+        var stack = new Stack<PageTreeFrame>();
+        stack.Push(new PageTreeFrame(dict, resources, mediabox, cropbox, rotate, irf));
+
+        while (stack.Count > 0)
         {
-            case "Pages":
-                if (dict.TryGetValue<PdfDictionary>(PdfName.Resources, out var next))
-                {
-                    resources = next;
-                }
-                if (dict.TryGetValue<PdfArray>(PdfName.MediaBox, out var thisMediaBox))
-                {
-                    mediabox = thisMediaBox;
-                }
-                if (dict.TryGetValue<PdfArray>(PdfName.CropBox, out var thisCropBox))
-                {
-                    cropbox = thisCropBox;
-                }
-                if (dict.TryGetValue<PdfNumber>(PdfName.Rotate, out var thisRotate))
-                {
-                    rotate = thisRotate;
-                }
-
-
-                var kids = dict.Get<PdfArray>(PdfName.Kids);
-                if (kids == null) { yield break; }
-                foreach (var child in kids)
-                {
-                    var ir = child as ExistingIndirectRef;
-                    var pg = child.Resolve();
-                    if (pg.Type != PdfObjectType.DictionaryObj)
+            var frame = stack.Pop();
+            if (!read.Add(frame.Dict))
+            {
+                continue;
+            }
+            // Inheritible items if not provided in page dict:
+            // Resources required (dictionary)
+            // MediaBox required (rectangle)
+            // CropBox => default to MediaBox (rectangle)
+            // Rotate (integer)
+            var type = frame.Dict.Get<PdfName>(PdfName.TypeName);
+            if (type == null) { continue; }
+            switch (type.Value)
+            {
+                case "Pages":
+                    var res = frame.Resources;
+                    var mb = frame.MediaBox;
+                    var cb = frame.CropBox;
+                    var rot = frame.Rotate;
+                    if (frame.Dict.TryGetValue<PdfDictionary>(PdfName.Resources, out var next))
                     {
-                        // TODO warn
-                        continue;
+                        res = next;
                     }
-                    var instance = pg.GetAs<PdfDictionary>();
-                    if (read.Contains(instance))
+                    if (frame.Dict.TryGetValue<PdfArray>(PdfName.MediaBox, out var thisMediaBox))
                     {
-                        // TODO warn
-                        continue;
+                        mb = thisMediaBox;
+                    }
+                    if (frame.Dict.TryGetValue<PdfArray>(PdfName.CropBox, out var thisCropBox))
+                    {
+                        cb = thisCropBox;
+                    }
+                    if (frame.Dict.TryGetValue<PdfNumber>(PdfName.Rotate, out var thisRotate))
+                    {
+                        rot = thisRotate;
                     }
 
-                    foreach (var npg in EnumeratePages(instance, resources, mediabox, cropbox, rotate, ir, read))
+                    var kids = frame.Dict.Get<PdfArray>(PdfName.Kids);
+                    if (kids == null) { continue; }
+                    for (int i = kids.Count - 1; i >= 0; i--)
                     {
-                        yield return npg;
+                        var child = kids[i];
+                        var ir = child as ExistingIndirectRef;
+                        var pg = child.Resolve();
+                        if (pg.Type != PdfObjectType.DictionaryObj)
+                        {
+                            // TODO warn
+                            continue;
+                        }
+                        var instance = pg.GetAs<PdfDictionary>();
+                        if (read.Contains(instance))
+                        {
+                            // TODO warn
+                            continue;
+                        }
+
+                        stack.Push(new PageTreeFrame(instance, res, mb, cb, rot, ir));
                     }
-                }
-                break;
-            case "Page":
-                if (!dict.ContainsKey(PdfName.Resources) && resources != null)
-                {
-                    dict[PdfName.Resources] = resources;
-                }
-                if (!dict.ContainsKey(PdfName.MediaBox) && mediabox != null)
-                {
-                    dict[PdfName.MediaBox] = mediabox;
-                }
-                if (!dict.ContainsKey(PdfName.CropBox) && cropbox != null)
-                {
-                    dict[PdfName.CropBox] = cropbox;
-                }
-                if (!dict.ContainsKey(PdfName.Rotate) && rotate != null)
-                {
-                    dict[PdfName.Rotate] = rotate;
-                }
-                var pgg = irf == null ? new PdfPage(dict) : new PdfPage(dict, irf);
-                yield return pgg;
-                break;
+                    break;
+                case "Page":
+                    if (!frame.Dict.ContainsKey(PdfName.Resources) && frame.Resources != null)
+                    {
+                        frame.Dict[PdfName.Resources] = frame.Resources;
+                    }
+                    if (!frame.Dict.ContainsKey(PdfName.MediaBox) && frame.MediaBox != null)
+                    {
+                        frame.Dict[PdfName.MediaBox] = frame.MediaBox;
+                    }
+                    if (!frame.Dict.ContainsKey(PdfName.CropBox) && frame.CropBox != null)
+                    {
+                        frame.Dict[PdfName.CropBox] = frame.CropBox;
+                    }
+                    if (!frame.Dict.ContainsKey(PdfName.Rotate) && frame.Rotate != null)
+                    {
+                        frame.Dict[PdfName.Rotate] = frame.Rotate;
+                    }
+                    var pgg = frame.Irf == null ? new PdfPage(frame.Dict) : new PdfPage(frame.Dict, frame.Irf);
+                    yield return pgg;
+                    break;
+            }
         }
     }
 
     internal static Exception DisplayDataErrorException(ReadOnlySpan<byte> data, int i, string prefixInfo)
     {
+        if (i < 0 || i >= data.Length)
+        {
+            i = Math.Max(data.Length - 10, 0);
+        }
         var count = data.Length > i + 25 ? 25 : data.Length - i;
         return new PdfLexerException(prefixInfo + ": '" + Encoding.ASCII.GetString(data.Slice(i, count)) + "'");
     }
 
     internal static string DisplayDataError(ReadOnlySpan<byte> data, int i, string prefixInfo)
     {
+        if (i < 0 || i >= data.Length)
+        {
+            i = Math.Max(data.Length - 10, 0);
+        }
         var count = data.Length > i + 25 ? 25 : data.Length - i;
         return prefixInfo + ": '" + Encoding.ASCII.GetString(data.Slice(i, count)) + "'";
     }
@@ -574,6 +718,15 @@ internal static class CommonUtil
     }
 
 
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool IsDelimiterOrWhiteSpace(byte b)
+    {
+        return b == 0x00 || b == 0x09 || b == 0x0A || b == 0x0C || b == 0x0D || b == 0x20
+            || b == (byte)'(' || b == (byte)')' || b == (byte)'<' || b == (byte)'>'
+            || b == (byte)'[' || b == (byte)']' || b == (byte)'{' || b == (byte)'}'
+            || b == (byte)'/' || b == (byte)'%';
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool IsEndOfToken(byte b)

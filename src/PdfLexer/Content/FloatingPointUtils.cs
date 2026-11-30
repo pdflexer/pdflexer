@@ -55,31 +55,10 @@ internal class DecimalFPConverter : IFloatingPointConverter
     }
 
 
-    private static StandardFormat fmt = new StandardFormat('F', 10);
     public void Write<T>(T value, Stream stream) where T : IFloatingPoint<T>
     {
         var val = Unsafe.As<T, decimal>(ref value);
-        Span<byte> buffer = stackalloc byte[35];
-        if (!Utf8Formatter.TryFormat(val, buffer, out int bytes, fmt))
-        {
-            throw new ApplicationException("TODO: Unable to write decimal: " + val.ToString());
-        }
-        if (buffer.IndexOf((byte)'.') > -1)
-        {
-            for (; bytes > 0; bytes--)
-            {
-                var b = buffer[bytes - 1];
-                if (b != (byte)'0')
-                {
-                    if (b == (byte)'.')
-                    {
-                        bytes--;
-                    }
-                    break;
-                }
-            }
-        }
-        stream.Write(buffer[..bytes]);
+        PdfNumberFormatting.WriteDecimal(val, stream);
     }
 
     public T Parse<T>(ParsingContext ctx, ReadOnlySpan<byte> data, OperandInfo op)
@@ -134,31 +113,10 @@ internal class DoubleFPConverter : IFloatingPointConverter
         var val = (double)value;
         return Unsafe.As<double, T>(ref val);
     }
-    private static StandardFormat fmt = new StandardFormat('F', 10);
     public void Write<T>(T value, Stream stream) where T : IFloatingPoint<T>
     {
         var val = Unsafe.As<T, double>(ref value);
-        Span<byte> buffer = stackalloc byte[35];
-        if (!Utf8Formatter.TryFormat(val, buffer, out int bytes, fmt))
-        {
-            throw new ApplicationException("TODO: Unable to write double: " + val.ToString());
-        }
-        if (buffer.IndexOf((byte)'.') > -1)
-        {
-            for (; bytes > 0; bytes--)
-            {
-                var b = buffer[bytes - 1];
-                if (b != (byte)'0')
-                {
-                    if (b == (byte)'.')
-                    {
-                        bytes--;
-                    }
-                    break;
-                }
-            }
-        }
-        stream.Write(buffer[..bytes]);
+        PdfNumberFormatting.WriteDouble(val, stream);
     }
 
     public T Parse<T>(ParsingContext ctx, ReadOnlySpan<byte> data, OperandInfo op)
@@ -219,16 +177,255 @@ internal class FloatFPConverter : IFloatingPointConverter
         return new PdfDoubleNumber(val);
     }
 
-    private static StandardFormat fmt = new StandardFormat('F', 10);
     public void Write<T>(T value, Stream stream) where T : IFloatingPoint<T>
     {
         var val = Unsafe.As<T, float>(ref value);
-        Span<byte> buffer = stackalloc byte[35];
-        if (!Utf8Formatter.TryFormat(val, buffer, out int bytes, fmt))
+        PdfNumberFormatting.WriteFloat(val, stream);
+    }
+
+    public T Parse<T>(ParsingContext ctx, ReadOnlySpan<byte> data, OperandInfo op)
+    {
+        if (!Utf8Parser.TryParse(data.Slice(op.StartAt, op.Length), out float val, out _))
         {
-            throw new ApplicationException("TODO: Unable to write double: " + val.ToString());
+            ctx.Error("Bad decimal found in content stream: " + Encoding.ASCII.GetString(data.Slice(op.StartAt, op.Length)));
         }
-        if (buffer.IndexOf((byte)'.') > -1)
+        return Unsafe.As<float, T>(ref val);
+    }
+}
+
+internal static class PdfNumberFormatting
+{
+    public static int FormatDouble(double val, Span<byte> destination)
+    {
+        if (!double.IsFinite(val) || val == 0.0)
+        {
+            if (destination.Length < 1) return -1;
+            destination[0] = (byte)'0';
+            return 1;
+        }
+        Span<byte> scratch = stackalloc byte[32];
+        if (!Utf8Formatter.TryFormat(val, scratch, out int len))
+        {
+            return -1;
+        }
+        return FormatRealFromScratch(scratch[..len], destination);
+    }
+
+    public static int FormatFloat(float val, Span<byte> destination)
+    {
+        if (!float.IsFinite(val) || val == 0.0f)
+        {
+            if (destination.Length < 1) return -1;
+            destination[0] = (byte)'0';
+            return 1;
+        }
+        Span<byte> scratch = stackalloc byte[32];
+        if (!Utf8Formatter.TryFormat(val, scratch, out int len))
+        {
+            return -1;
+        }
+        return FormatRealFromScratch(scratch[..len], destination);
+    }
+
+    public static int FormatDecimal(decimal val, Span<byte> destination)
+    {
+        if (val == 0m)
+        {
+            if (destination.Length < 1) return -1;
+            destination[0] = (byte)'0';
+            return 1;
+        }
+        if (!Utf8Formatter.TryFormat(val, destination, out int bytes))
+        {
+            return -1;
+        }
+        return TrimAndNormalize(destination, bytes);
+    }
+
+    private static int FormatRealFromScratch(ReadOnlySpan<byte> src, Span<byte> destination)
+    {
+        int eIdx = src.IndexOfAny((byte)'E', (byte)'e');
+        if (eIdx < 0)
+        {
+            if (src.Length > destination.Length) return -1;
+            src.CopyTo(destination);
+            return TrimAndNormalize(destination, src.Length);
+        }
+        return ExpandScientificToFixed(src, eIdx, destination);
+    }
+
+    private static int ExpandScientificToFixed(ReadOnlySpan<byte> src, int eIdx, Span<byte> destination)
+    {
+        int pos = 0;
+        bool negative = src[0] == (byte)'-';
+        if (negative)
+        {
+            pos++;
+        }
+
+        if (!Utf8Parser.TryParse(src[(eIdx + 1)..], out int exp, out int expConsumed) || eIdx + 1 + expConsumed != src.Length)
+        {
+            return -1;
+        }
+
+        Span<byte> digits = stackalloc byte[32];
+        int digitCount = 0;
+        int dotPos = -1;
+        for (int i = pos; i < eIdx; i++)
+        {
+            byte b = src[i];
+            if (b == (byte)'.')
+            {
+                dotPos = digitCount;
+            }
+            else
+            {
+                digits[digitCount++] = b;
+            }
+        }
+        if (dotPos < 0)
+        {
+            dotPos = digitCount;
+        }
+
+        int newDot = dotPos + exp;
+        int needed = negative ? 1 : 0;
+        if (newDot <= 0)
+        {
+            needed += 2 + (-newDot) + digitCount;
+        }
+        else if (newDot < digitCount)
+        {
+            needed += digitCount + 1;
+        }
+        else
+        {
+            needed += newDot;
+        }
+
+        if (needed > destination.Length)
+        {
+            return -1;
+        }
+
+        int written = 0;
+        if (negative)
+        {
+            destination[written++] = (byte)'-';
+        }
+
+        if (newDot <= 0)
+        {
+            destination[written++] = (byte)'0';
+            destination[written++] = (byte)'.';
+            int leadingZeros = -newDot;
+            destination.Slice(written, leadingZeros).Fill((byte)'0');
+            written += leadingZeros;
+            digits[..digitCount].CopyTo(destination[written..]);
+            written += digitCount;
+        }
+        else if (newDot < digitCount)
+        {
+            digits[..newDot].CopyTo(destination[written..]);
+            written += newDot;
+            destination[written++] = (byte)'.';
+            int fracLen = digitCount - newDot;
+            digits.Slice(newDot, fracLen).CopyTo(destination[written..]);
+            written += fracLen;
+        }
+        else
+        {
+            digits[..digitCount].CopyTo(destination[written..]);
+            written += digitCount;
+            int trailingZeros = newDot - digitCount;
+            destination.Slice(written, trailingZeros).Fill((byte)'0');
+            written += trailingZeros;
+        }
+
+        return TrimAndNormalize(destination, written);
+    }
+
+    public static void WriteDouble(double val, Stream stream)
+    {
+        Span<byte> stack = stackalloc byte[64];
+        int bytes = FormatDouble(val, stack);
+        if (bytes >= 0)
+        {
+            stream.Write(stack[..bytes]);
+            return;
+        }
+        var rented = ArrayPool<byte>.Shared.Rent(512);
+        try
+        {
+            bytes = FormatDouble(val, rented);
+            if (bytes >= 0)
+            {
+                stream.Write(rented, 0, bytes);
+                return;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+        stream.WriteByte((byte)'0');
+    }
+
+    public static void WriteFloat(float val, Stream stream)
+    {
+        Span<byte> stack = stackalloc byte[64];
+        int bytes = FormatFloat(val, stack);
+        if (bytes >= 0)
+        {
+            stream.Write(stack[..bytes]);
+            return;
+        }
+        var rented = ArrayPool<byte>.Shared.Rent(512);
+        try
+        {
+            bytes = FormatFloat(val, rented);
+            if (bytes >= 0)
+            {
+                stream.Write(rented, 0, bytes);
+                return;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+        stream.WriteByte((byte)'0');
+    }
+
+    public static void WriteDecimal(decimal val, Stream stream)
+    {
+        Span<byte> stack = stackalloc byte[64];
+        int bytes = FormatDecimal(val, stack);
+        if (bytes >= 0)
+        {
+            stream.Write(stack[..bytes]);
+            return;
+        }
+        var rented = ArrayPool<byte>.Shared.Rent(512);
+        try
+        {
+            bytes = FormatDecimal(val, rented);
+            if (bytes >= 0)
+            {
+                stream.Write(rented, 0, bytes);
+                return;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+        stream.WriteByte((byte)'0');
+    }
+
+    private static int TrimAndNormalize(Span<byte> buffer, int bytes)
+    {
+        if (buffer.Slice(0, bytes).IndexOf((byte)'.') > -1)
         {
             for (; bytes > 0; bytes--)
             {
@@ -243,16 +440,17 @@ internal class FloatFPConverter : IFloatingPointConverter
                 }
             }
         }
-        stream.Write(buffer[..bytes]);
-    }
-
-    public T Parse<T>(ParsingContext ctx, ReadOnlySpan<byte> data, OperandInfo op)
-    {
-        if (!Utf8Parser.TryParse(data.Slice(op.StartAt, op.Length), out float val, out _))
+        if (bytes == 2 && buffer[0] == (byte)'-' && buffer[1] == (byte)'0')
         {
-            ctx.Error("Bad decimal found in content stream: " + Encoding.ASCII.GetString(data.Slice(op.StartAt, op.Length)));
+            buffer[0] = (byte)'0';
+            return 1;
         }
-        return Unsafe.As<float, T>(ref val);
+        if (bytes == 0)
+        {
+            buffer[0] = (byte)'0';
+            return 1;
+        }
+        return bytes;
     }
 }
 

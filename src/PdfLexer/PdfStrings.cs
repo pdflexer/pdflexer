@@ -45,22 +45,46 @@ public class PdfString : PdfObject, IEquatable<PdfString>
         Encoding = encoding;
         StringType = type;
     }
+    internal byte[]? RawBytes { get; }
+    internal PdfString(string value, PdfStringType type, PdfTextEncodingType encoding, byte[]? rawBytes)
+    {
+        Value = value;
+        Encoding = encoding;
+        StringType = type;
+        RawBytes = rawBytes;
+    }
     public string Value { get; }
     public override PdfObjectType Type => PdfObjectType.StringObj;
 
     public override bool Equals(object? obj)
     {
-        if (obj == null) { return false; }
-        return obj is PdfString str && Value.Equals(str?.Value);
+        return obj is PdfString str && Equals(str);
     }
 
     public virtual bool Equals(PdfString? other)
     {
-        return Value.Equals(other?.Value);
+        if (other is null)
+        {
+            return false;
+        }
+        if (RawBytes != null || other.RawBytes != null)
+        {
+            return RawBytes != null
+                && other.RawBytes != null
+                && RawBytes.AsSpan().SequenceEqual(other.RawBytes);
+        }
+        return Value.Equals(other.Value);
     }
 
     public override int GetHashCode()
     {
+        if (RawBytes != null)
+        {
+            var hc = new HashCode();
+            hc.Add(1);
+            hc.AddBytes(RawBytes);
+            return hc.ToHashCode();
+        }
         return Value.GetHashCode();
     }
 
@@ -78,6 +102,10 @@ public class PdfString : PdfObject, IEquatable<PdfString>
 
     public byte[] GetRawBytes()
     {
+        if (RawBytes != null)
+        {
+            return (byte[])RawBytes.Clone();
+        }
         if (Encoding == PdfTextEncodingType.UTF16BE)
         {
             var temp = System.Text.Encoding.BigEndianUnicode.GetBytes(Value);
@@ -97,11 +125,17 @@ public class PdfString : PdfObject, IEquatable<PdfString>
 
     public override string ToString()
     {
-        var buffer = ArrayPool<byte>.Shared.Rent(Value.Length * 8 + 16); // overkill find better solution
-        var i = StringSerializer.GetBytes(Encoding, StringType, Value, buffer);
-        var val = System.Text.Encoding.ASCII.GetString(buffer, 0, i);
-        ArrayPool<byte>.Shared.Return(buffer);
-        return val;
+        int len = Math.Max(Value?.Length ?? 0, RawBytes?.Length ?? 0);
+        var buffer = ArrayPool<byte>.Shared.Rent(len * 8 + 16); // overkill find better solution
+        try
+        {
+            var i = StringSerializer.GetBytesInternal(this, buffer);
+            return System.Text.Encoding.ASCII.GetString(buffer, 0, i);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 }
 

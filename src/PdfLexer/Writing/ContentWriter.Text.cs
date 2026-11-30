@@ -105,50 +105,60 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
     {
         if (writableFont == null) { throw new NotSupportedException("Must set current font before writing."); }
         EnsureInTextState();
+        if (string.IsNullOrEmpty(text))
+        {
+            return this;
+        }
         // very inefficient just experimenting
         var b = new byte[2];
-        byte[] rented = ArrayPool<byte>.Shared.Rent(text.Length*2);
-        Span<byte> buf = rented;
-        int os = 0;
-        double total = 0;
-        double fs = FPC<T>.Util.ToDouble(GfxState.FontSize);
-        var ws = FPC<T>.Util.ToDouble(GfxState.WordSpacing);
-
-        Writer.Stream.WriteByte((byte)'[');
-        foreach (var c in writableFont.ConvertFromUnicode(text, 0, text.Length, b))
+        byte[] rented = ArrayPool<byte>.Shared.Rent(Math.Max(2, text.Length * 2));
+        try
         {
-            if (c.PrevKern != 0)
-            {
-                StringSerializer.WriteToStream(buf.Slice(0, os), Writer.Stream);
-                PdfOperator.Writedecimal((decimal)c.PrevKern, Writer.Stream);
-                os = 0;
-                total -= c.PrevKern / 1000;
-            }
-            for (var i=0;i<c.ByteCount;i++)
-            {
-                buf[os++] = b[i];
-            }
-            total += c.Width;
-            if (c.ByteCount == 1 && b[0] == 32)
-            {
-                total += ws / fs;
-            }
+            Span<byte> buf = rented;
+            int os = 0;
+            double total = 0;
+            double fs = FPC<T>.Util.ToDouble(GfxState.FontSize);
+            var ws = FPC<T>.Util.ToDouble(GfxState.WordSpacing);
 
-            if (c.AddWordSpace && ws != 0)
+            Writer.Stream.WriteByte((byte)'[');
+            foreach (var c in writableFont.ConvertFromUnicode(text, 0, text.Length, b))
             {
-                StringSerializer.WriteToStream(buf.Slice(0, os), Writer.Stream);
-                PdfOperator.Writedecimal((decimal)(ws / fs), Writer.Stream);
-                os = 0;
-                total += ws / fs;
+                if (c.PrevKern != 0)
+                {
+                    StringSerializer.WriteToStream(buf.Slice(0, os), Writer.Stream);
+                    PdfOperator.Writedecimal((decimal)c.PrevKern, Writer.Stream);
+                    os = 0;
+                    total -= c.PrevKern / 1000;
+                }
+                for (var i=0;i<c.ByteCount;i++)
+                {
+                    buf[os++] = b[i];
+                }
+                total += c.Width;
+                if (c.ByteCount == 1 && b[0] == 32 && fs != 0)
+                {
+                    total += ws / fs;
+                }
+
+                if (c.AddWordSpace && ws != 0 && fs != 0)
+                {
+                    StringSerializer.WriteToStream(buf.Slice(0, os), Writer.Stream);
+                    PdfOperator.Writedecimal((decimal)(-1000.0 * ws / fs), Writer.Stream);
+                    os = 0;
+                    total += ws / fs;
+                }
             }
+            StringSerializer.WriteToStream(buf.Slice(0, os), Writer.Stream);
+            Writer.Stream.WriteByte((byte)']');
+            Writer.Stream.WriteByte((byte)' ');
+            Writer.Stream.Write(TJ_Op.OpData);
+            Writer.Stream.WriteByte((byte)'\n');
+            GfxState.ApplyCharShift(FPC<T>.Util.FromDouble<T>(total), false);
         }
-        StringSerializer.WriteToStream(buf.Slice(0, os), Writer.Stream);
-        Writer.Stream.WriteByte((byte)']');
-        Writer.Stream.WriteByte((byte)' ');
-        Writer.Stream.Write(TJ_Op.OpData);
-        Writer.Stream.WriteByte((byte)'\n');
-        GfxState.ApplyCharShift(FPC<T>.Util.FromDouble<T>(total), false);
-        ArrayPool<byte>.Shared.Return(rented);
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
         return this;
     }
 

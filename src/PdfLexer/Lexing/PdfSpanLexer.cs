@@ -57,14 +57,14 @@ internal class PdfSpanLexer
             case (byte)'t':
                 {
                     var current = buffer.Slice(i);
-                    if (current.StartsWith(BoolParser.truebytes))
+                    if (MatchesKeyword(current, BoolParser.truebytes))
                     {
                         length = 4;
                         type = PdfTokenType.BooleanObj;
                         return i;
                     }
 
-                    if (current.StartsWith(XRefParser.Trailer))
+                    if (MatchesKeyword(current, XRefParser.Trailer))
                     {
                         length = 7;
                         type = PdfTokenType.Trailer;
@@ -74,7 +74,7 @@ internal class PdfSpanLexer
                     break;
                 }
             case (byte)'f':
-                if (buffer.Slice(i).StartsWith(BoolParser.falsebytes))
+                if (MatchesKeyword(buffer.Slice(i), BoolParser.falsebytes))
                 {
                     length = 5;
                     type = PdfTokenType.BooleanObj;
@@ -83,10 +83,20 @@ internal class PdfSpanLexer
 
                 break;
             case (byte)'n':
-                if (buffer.Slice(i).StartsWith(PdfNull.NullBytes))
+                if (MatchesKeyword(buffer.Slice(i), PdfNull.NullBytes))
                 {
                     length = 4;
                     type = PdfTokenType.NullObj;
+                    return i;
+                }
+
+                break;
+            case (byte)'d':
+                if (buffer.Length > i + 1 && (buffer[i + 1] == (byte)'0' || buffer[i + 1] == (byte)'1')
+                    && (buffer.Length == i + 2 || CommonUtil.IsDelimiterOrWhiteSpace(buffer[i + 2])))
+                {
+                    length = 2;
+                    type = PdfTokenType.Unknown;
                     return i;
                 }
 
@@ -159,7 +169,7 @@ internal class PdfSpanLexer
             case (byte)'R':
                 if (
                     buffer.Length == i + 1 ||
-                    (buffer.Length > i + 1 && CommonUtil.IsEndOfToken(buffer[i + 1])))
+                    (buffer.Length > i + 1 && CommonUtil.IsDelimiterOrWhiteSpace(buffer[i + 1])))
                 {
                     type = PdfTokenType.IndirectRef;
                     length = 1;
@@ -183,14 +193,14 @@ internal class PdfSpanLexer
             case (byte)'e':
                 {
                     var current = buffer.Slice(i);
-                    if (current.StartsWith(IndirectSequences.endobj))
+                    if (MatchesEndOfTokenKeyword(current, IndirectSequences.endobj))
                     {
                         type = PdfTokenType.EndObj;
                         length = 6;
                         return i;
                     }
 
-                    if (current.StartsWith(IndirectSequences.endstream))
+                    if (MatchesKeyword(current, IndirectSequences.endstream))
                     {
                         type = PdfTokenType.EndStream;
                         length = 9;
@@ -199,7 +209,7 @@ internal class PdfSpanLexer
                 }
                 break;
             case (byte)'s':
-                if (buffer.Slice(i).StartsWith(IndirectSequences.stream))
+                if (MatchesStreamKeyword(buffer.Slice(i), IndirectSequences.stream))
                 {
                     type = PdfTokenType.StartStream;
                     if (buffer.Length <= i + 6)
@@ -245,7 +255,7 @@ internal class PdfSpanLexer
                 }
                 break;
             case (byte)'x':
-                if (buffer.Slice(i).StartsWith(XRefParser.xref))
+                if (MatchesKeyword(buffer.Slice(i), XRefParser.xref))
                 {
                     length = 4;
                     type = PdfTokenType.Xref;
@@ -253,7 +263,7 @@ internal class PdfSpanLexer
                 }
                 break;
             case (byte)'o':
-                if (buffer.Slice(i).StartsWith(IndirectSequences.obj))
+                if (MatchesEndOfTokenKeyword(buffer.Slice(i), IndirectSequences.obj))
                 {
                     length = 3;
                     type = PdfTokenType.StartObj;
@@ -270,6 +280,18 @@ internal class PdfSpanLexer
         length = end - i;
         type = PdfTokenType.Unknown;
         return i;
+
+        static bool MatchesKeyword(ReadOnlySpan<byte> slice, ReadOnlySpan<byte> kw) =>
+            slice.StartsWith(kw) && (slice.Length == kw.Length || CommonUtil.IsDelimiterOrWhiteSpace(slice[kw.Length]));
+
+        static bool MatchesEndOfTokenKeyword(ReadOnlySpan<byte> slice, ReadOnlySpan<byte> kw) =>
+            slice.StartsWith(kw) && (slice.Length == kw.Length || CommonUtil.IsEndOfToken(slice[kw.Length]));
+
+        static bool MatchesStreamKeyword(ReadOnlySpan<byte> slice, ReadOnlySpan<byte> kw) =>
+            slice.StartsWith(kw) && (slice.Length == kw.Length || IsStreamBoundary(slice[kw.Length]));
+
+        static bool IsStreamBoundary(byte next) =>
+            CommonUtil.IsDelimiterOrWhiteSpace(next) || next < 0x20 || next > 0x7E;
     }
 
 

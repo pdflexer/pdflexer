@@ -23,6 +23,7 @@ public sealed partial class PdfDocument
     internal Dictionary<int, IPdfDataSource> LoadedStreams = new Dictionary<int, IPdfDataSource>();
     internal Dictionary<ulong, XRefEntry> XRefs = null!;
     internal bool IsEncrypted { get; set; } = false;
+    internal bool ForceEager { get; set; } = false;
     internal IDecryptionHandler Decryption { get; private set; }
     internal List<IDisposable> disposables = new List<IDisposable>();
     internal List<ObjLocation>? searchedXRefs;
@@ -50,7 +51,7 @@ public sealed partial class PdfDocument
         if (IsEncrypted)
         {
             IsEncrypted = false; // encryption handlers set encrypted true again when setup completed
-            ctx.Options.Eagerness = Eagerness.FullEager;
+            ForceEager = true;
             var enc = tr!.Get<PdfDictionary>(PdfName.Encrypt); // not null if set encrypt true;
             if (enc != null)
             {
@@ -82,7 +83,8 @@ public sealed partial class PdfDocument
             (cat.GetOptionalValue<PdfName>(PdfName.TypeName) != PdfName.Catalog && !cat.ContainsKey(PdfName.Pages)))
         {
 
-            var matched = StructuralRepairs.RepairFindLastMatching(ctx, MainDocSource.GetStream(ctx, 0), PdfTokenType.DictionaryStart, x =>
+            using var repairStream = MainDocSource.GetStream(ctx, 0);
+            var matched = StructuralRepairs.RepairFindLastMatching(ctx, repairStream, PdfTokenType.DictionaryStart, x =>
             {
                 if (x.Type != PdfObjectType.DictionaryObj)
                 {
@@ -112,7 +114,7 @@ public sealed partial class PdfDocument
             var ver = cat.Get<PdfName>(PdfName.Version);
             if (ver != null)
             {
-                if (decimal.TryParse(ver.Value, out var cv))
+                if (decimal.TryParse(ver.Value, System.Globalization.NumberStyles.AllowDecimalPoint, System.Globalization.CultureInfo.InvariantCulture, out var cv))
                 {
                     v = cv;
                 }

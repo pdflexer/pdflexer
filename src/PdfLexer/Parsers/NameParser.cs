@@ -51,9 +51,14 @@ internal class NameParser : Parser<PdfName>
         }
 
         var rented = ArrayPool<byte>.Shared.Rent(buffer.Length);
-        var name = ParseWithHex(buffer, rented, start, length);
-        ArrayPool<byte>.Shared.Return(rented);
-        return name;
+        try
+        {
+            return ParseWithHex(buffer, rented, start, length);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     private PdfName ParseWithHex(ReadOnlySpan<byte> buffer, Span<byte> writebuffer, int start, int length)
@@ -65,13 +70,12 @@ internal class NameParser : Parser<PdfName>
             var c = buffer[i];
             if (c == (byte)'#')
             {
-                if (buffer.Length < i + 3 || !Utf8Parser.TryParse(buffer.Slice(i + 1, 2), out byte v, out int ic, 'x'))
+                if (i + 2 >= start + length || !Utf8Parser.TryParse(buffer.Slice(i + 1, 2), out byte v, out int ic, 'x') || ic != 2)
                 {
-                    _ctx.Error("Invalid hex found, ignoring: " + Encoding.ASCII.GetString(buffer.Slice(i, Math.Min(buffer.Length - i - 1, 3))));
-                    i += 2;
+                    _ctx.Error("Invalid hex found, treating '#' as literal: " + Encoding.ASCII.GetString(buffer.Slice(i, Math.Min(start + length - i, 3))));
+                    bytes[ci++] = c;
                 } else
                 {
-                    Debug.Assert(ic == 2);
                     i += 2;
                     bytes[ci++] = v;
                 }
@@ -82,7 +86,7 @@ internal class NameParser : Parser<PdfName>
             }
         }
 
-        if (ci <= 1)
+        if (ci == 0)
         {
             // garbage name resulted in no chars
             return Err;

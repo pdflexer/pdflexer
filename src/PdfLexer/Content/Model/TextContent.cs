@@ -1,4 +1,4 @@
-﻿using PdfLexer.Fonts;
+using PdfLexer.Fonts;
 using PdfLexer.Writing;
 using System.Numerics;
 using System.Text;
@@ -73,8 +73,7 @@ public class TextContent<T> : IContentGroup<T> where T : struct, IFloatingPoint<
         {
              FontSize = fontSize,
              FontResourceName = new PdfName("F" + Guid.NewGuid().ToString("N").Substring(0, 6)), // Placeholder name?
-             // We need to associate the font object. 
-             // But GfxState holds IReadableFont/IWritableFont?
+             Font = ParsingContext.Current.GetFont(font.GetPdfFont()),
              FontObject = font.GetPdfFont(),
              Text = new TxtState<T>
              {
@@ -193,6 +192,8 @@ public class TextContent<T> : IContentGroup<T> where T : struct, IFloatingPoint<
                     yield return gfx.GetGlyphBoundingBox(glyph.Glyph);
                 }
             }
+            if (prev.Glyph != null) { gfx.ApplyCharShift(prev); }
+            else if (prev.Shift != T.Zero) { gfx.ApplyTj(prev.Shift); }
         }
     }
 
@@ -249,6 +250,8 @@ public class TextContent<T> : IContentGroup<T> where T : struct, IFloatingPoint<
                     }
                 }
             }
+            if (prev.Glyph != null) { gfx.ApplyCharShift(prev); }
+            else if (prev.Shift != T.Zero) { gfx.ApplyTj(prev.Shift); }
         }
     }
 
@@ -259,7 +262,9 @@ public class TextContent<T> : IContentGroup<T> where T : struct, IFloatingPoint<
             item.GraphicsState = item.GraphicsState with { 
                 CTM = transformation * item.GraphicsState.CTM,
                 Clipping = item.GraphicsState.Clipping == null ? null :
-                    item.GraphicsState.Clipping.Select(x=> { var c = x.ShallowClone(); c.TM = transformation * c.TM; return c; }).ToList()
+                    item.GraphicsState.Clipping.Select(x=> { var c = x.ShallowClone(); c.TM = transformation * c.TM; return c; }).ToList(),
+                ExtDict = item.GraphicsState.ExtDict == null ? null :
+                    item.GraphicsState.ExtDict with { CTM = transformation * item.GraphicsState.ExtDict.CTM }
 
             };
         }
@@ -273,7 +278,9 @@ public class TextContent<T> : IContentGroup<T> where T : struct, IFloatingPoint<
             {
                 CTM = item.GraphicsState.CTM * transformation,
                 Clipping = item.GraphicsState.Clipping == null ? null :
-                     item.GraphicsState.Clipping.Select(x => { var c = x.ShallowClone(); c.TM = c.TM * transformation; return c; }).ToList()
+                     item.GraphicsState.Clipping.Select(x => { var c = x.ShallowClone(); c.TM = c.TM * transformation; return c; }).ToList(),
+                ExtDict = item.GraphicsState.ExtDict == null ? null :
+                     item.GraphicsState.ExtDict with { CTM = item.GraphicsState.ExtDict.CTM * transformation }
 
             };
         }
@@ -360,7 +367,7 @@ public class TextContent<T> : IContentGroup<T> where T : struct, IFloatingPoint<
                                 FPC<T>.Util.FromDouble<T>((double)((gfx.Font?.IsVertical ?? false) ? glyph.Glyph.w1 : glyph.Glyph.w0));
                             var cw = gfx.CharSpacing;
                             if (glyph.Glyph.IsWordSpace) { cw += gfx.WordSpacing; }
-                            skippedInside += FPC<T>.V1000 * (cw / gfx.FontSize);
+                            if (gfx.FontSize != T.Zero) { skippedInside += FPC<T>.V1000 * (cw / gfx.FontSize); }
                         }
                     }
 
@@ -395,7 +402,7 @@ public class TextContent<T> : IContentGroup<T> where T : struct, IFloatingPoint<
                                 FPC<T>.Util.FromDouble<T>((double)((gfx.Font?.IsVertical ?? false) ? glyph.Glyph.w1 : glyph.Glyph.w0));
                             var cw = gfx.CharSpacing;
                             if (glyph.Glyph.IsWordSpace) { cw += gfx.WordSpacing; }
-                            skippedOutside += FPC<T>.V1000 * (cw / gfx.FontSize);
+                            if (gfx.FontSize != T.Zero) { skippedOutside += FPC<T>.V1000 * (cw / gfx.FontSize); }
                         }
                     }
 
@@ -406,6 +413,7 @@ public class TextContent<T> : IContentGroup<T> where T : struct, IFloatingPoint<
                     skippedOutside += -glyph.Shift;
                 }
             }
+            gfx.Apply(prev);
             if (hadInside)
             {
                 inside!.Segments.Add(ci!);
@@ -413,7 +421,7 @@ public class TextContent<T> : IContentGroup<T> where T : struct, IFloatingPoint<
             if (hadOutside)
             {
                 co!.GraphicsState = co!.GraphicsState.Clip(rect, 
-                    new PdfRect<T> { LLx = bbx1 - T.One, LLy = bby1 - T.One, URx = bbx1 + T.One, URy = bby1 + T.One });
+                    new PdfRect<T> { LLx = bbx1 - T.One, LLy = bby1 - T.One, URx = bbx2 + T.One, URy = bby2 + T.One });
                 outside!.Segments.Add(co!);
             }
         }

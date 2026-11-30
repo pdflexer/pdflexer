@@ -4,36 +4,60 @@ using System.Text;
 
 namespace PdfLexer.Parsers;
 
-internal class DecimalParser : Parser<PdfDecimalNumber>
+internal class DecimalParser : Parser<PdfNumber>
 {
     private static readonly PdfDecimalNumber Zero = new PdfDecimalNumber(0);
-    public override PdfDecimalNumber Parse(ReadOnlySpan<byte> buffer)
+    private readonly ParsingContext? _ctx;
+
+    public DecimalParser(ParsingContext? ctx = null)
     {
-        if (buffer[0] == (byte) '+')
+        _ctx = ctx;
+    }
+
+    public override PdfNumber Parse(ReadOnlySpan<byte> buffer)
+    {
+        if (buffer.IsEmpty) { return Zero; }
+        if (buffer[0] == (byte)'+')
         {
-            if (buffer.Length == 1) { return Zero;  }
+            if (buffer.Length == 1) { return Zero; }
             buffer = buffer.Slice(1);
-        } else if (buffer.Length == 1)
+        }
+        if (buffer.Length == 1)
         {
             switch (buffer[0])
             {
-                case (byte) '-':
-                case (byte) '0':
-                case (byte) '.':
+                case (byte)'-':
+                case (byte)'0':
+                case (byte)'.':
                     return Zero;
             }
         }
-        return new PdfDecimalNumber(GetDecimal(buffer));
+        if (buffer.Length == 2 && buffer[0] == (byte)'-' && buffer[1] == (byte)'.')
+        {
+            return Zero;
+        }
+        return GetNumber(buffer);
     }
 
-    private decimal GetDecimal(ReadOnlySpan<byte> buffer)
+    private PdfNumber GetNumber(ReadOnlySpan<byte> buffer)
     {
-        if (!Utf8Parser.TryParse(buffer, out decimal val, out int consumed))
+        if (Utf8Parser.TryParse(buffer, out decimal val, out int consumed) && consumed == buffer.Length)
         {
-            throw new ApplicationException("Bad data for double number: " + Encoding.ASCII.GetString(buffer));
+            return new PdfDecimalNumber(val);
         }
-        Debug.Assert(consumed == buffer.Length, "consumed == buffer.Length for double");
-
-        return val;
+        if (Utf8Parser.TryParse(buffer, out double dval, out int dconsumed) && dconsumed == buffer.Length)
+        {
+            return new PdfDoubleNumber(dval);
+        }
+        _ctx?.Error("Bad data for decimal number: " + Encoding.ASCII.GetString(buffer));
+        if (consumed > 0)
+        {
+            return new PdfDecimalNumber(val);
+        }
+        if (dconsumed > 0)
+        {
+            return new PdfDoubleNumber(dval);
+        }
+        return Zero;
     }
 }

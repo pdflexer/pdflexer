@@ -1,4 +1,4 @@
-﻿using PdfLexer.Content;
+using PdfLexer.Content;
 using PdfLexer.Content.Model;
 using PdfLexer.Serializers;
 using System.Numerics;
@@ -202,35 +202,52 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
             Save();
             var prev = GS.TextMode;
             bool reset = false;
+            bool inTextClip = false;
 
-            if (state.Clipping.Any(x => x is TextClippingInfo<T>))
-            {
-                if (State == PageState.Text)
-                {
-                    EndText();
-                    BeginText();
-                }
-                Tr_Op<T>.WriteLn(7, Writer.Stream);
-                reset = true;
-            }
             foreach (var clip in state.Clipping)
             {
+                bool isTextClip = clip is TextClippingInfo<T>;
                 if (clip.TM != GfxState.CTM)
                 {
+                    if (inTextClip)
+                    {
+                        EndText();
+                        inTextClip = false;
+                    }
                     var cm = GfxState.GetTranslation(clip.TM);
                     cm_Op<T>.WriteLn(cm.Round(), stream);
                     GfxState = GfxState with { CTM = clip.TM };
                 }
 
+                if (isTextClip)
+                {
+                    if (!inTextClip)
+                    {
+                        BeginText();
+                        Tr_Op<T>.WriteLn(7, Writer.Stream);
+                        GfxState = GfxState with { TextMode = 7 };
+                        inTextClip = true;
+                        reset = true;
+                    }
+                }
+                else if (inTextClip)
+                {
+                    EndText();
+                    inTextClip = false;
+                }
+
                 clip.Apply(this);
             }
 
-            if (reset)
+            if (inTextClip)
             {
                 EndText();
-                Tr_Op<T>.WriteLn(prev, Writer.Stream);
             }
-
+            if (reset && GfxState.TextMode != prev)
+            {
+                Tr_Op<T>.WriteLn(prev, Writer.Stream);
+                GfxState = GfxState with { TextMode = prev };
+            }
         }
 
         if (state.CTM != GfxState.CTM)
@@ -316,6 +333,14 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
             {
                 if (state.ColorStroking is IPatternableColor pc && pc.Pattern != null)
                 {
+                    if (state.ColorStroking is SCN_Op<T> scnS)
+                    {
+                        foreach (var comp in scnS.colorInfo)
+                        {
+                            FPC<T>.Util.Write(comp, stream);
+                            stream.WriteByte((byte)' ');
+                        }
+                    }
                     var nm = AddPattern(pc.Pattern);
                     NameSerializer.WriteToStreamInternal(nm, stream);
                     stream.WriteByte((byte)' ');
@@ -348,6 +373,14 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
             {
                 if (state.Color is IPatternableColor pc && pc.Pattern != null)
                 {
+                    if (state.Color is scn_Op<T> scnF)
+                    {
+                        foreach (var comp in scnF.colorInfo)
+                        {
+                            FPC<T>.Util.Write(comp, stream);
+                            stream.WriteByte((byte)' ');
+                        }
+                    }
                     var nm = AddPattern(pc.Pattern);
                     NameSerializer.WriteToStreamInternal(nm, stream);
                     stream.WriteByte((byte)' ');
@@ -427,14 +460,23 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
             var nm = AddExtGS(state.ExtDict.Dict);
             if (state.ExtDict.Dict.ContainsKey(PdfName.SMask))
             {
+                EnsureInPageState();
                 // smask dependent on CTM
-                var prev = GfxState.CTM;
-                var cm = GfxState.GetTranslation(state.ExtDict.CTM);
-                cm_Op<T>.WriteLn(cm.Round(), stream);
-                gs_Op.WriteLn(nm, stream);
-                state.ExtDict.CTM.Invert(out var iv);
-                var toPrev = prev * iv;
-                cm_Op<T>.WriteLn(toPrev.Round(), stream);
+                if (state.ExtDict.CTM != GfxState.CTM
+                    && GfxState.CTM.Invert(out var curInv)
+                    && state.ExtDict.CTM.Invert(out var extInv))
+                {
+                    var prev = GfxState.CTM;
+                    var cm = state.ExtDict.CTM * curInv;
+                    cm_Op<T>.WriteLn(cm.Round(), stream);
+                    gs_Op.WriteLn(nm, stream);
+                    var toPrev = prev * extInv;
+                    cm_Op<T>.WriteLn(toPrev.Round(), stream);
+                }
+                else
+                {
+                    gs_Op.WriteLn(nm, stream);
+                }
             }
             else
             {
@@ -490,7 +532,7 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
             case scn_Op<T> ac:
                 {
                     var bc = (scn_Op<T>)b;
-                    return bc.name == ac.name && bc.colorInfo.SequenceEqual(ac.colorInfo);
+                    return bc.name == ac.name && bc.colorInfo.SequenceEqual(ac.colorInfo) && Equals(bc.Pattern, ac.Pattern);
                 }
             case sc_Op<T> ac:
                 {
@@ -500,7 +542,7 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
             case SCN_Op<T> ac:
                 {
                     var bc = (SCN_Op<T>)b;
-                    return bc.name == ac.name && bc.colorInfo.SequenceEqual(ac.colorInfo);
+                    return bc.name == ac.name && bc.colorInfo.SequenceEqual(ac.colorInfo) && Equals(bc.Pattern, ac.Pattern);
                 }
             case SC_Op<T> ac:
                 {
@@ -573,10 +615,10 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
                     {
                         EndMarkedContent();
                     }
-                    for (var x = i; x < desired.Count; x++)
-                    {
-                        MarkedContent(desired[i]);
-                    }
+                }
+                for (var x = i; x < desired.Count; x++)
+                {
+                    MarkedContent(desired[x]);
                 }
             }
         }
@@ -607,7 +649,7 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
             if (!propertyLists.TryGetValue(mc.PropList, out var name))
             {
                 name = $"PL{objCnt++}";
-                while (ExtGS.ContainsKey(name))
+                while (Properties.ContainsKey(name))
                 {
                     name = $"PL{objCnt++}";
                 }

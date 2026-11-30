@@ -82,7 +82,7 @@ internal ref struct Scanner
         Position += CurrentLength;
         if (CurrentTokenType == PdfTokenType.ArrayStart)
         {
-            if (!NestedUtil.AdvanceToArrayEnd(Data, ref Position, out _))
+            if (!NestedUtil.AdvanceToArrayEnd(Data, ref Position, out _, Context.Options.MaxNestingDepth))
             {
                 var pos = Data.Length - 10;
                 pos = Math.Max(0, pos);
@@ -91,7 +91,7 @@ internal ref struct Scanner
         }
         else if (CurrentTokenType == PdfTokenType.DictionaryStart)
         {
-            if (!NestedUtil.AdvanceToDictEnd(Data, ref Position, out _))
+            if (!NestedUtil.AdvanceToDictEnd(Data, ref Position, out _, Context.Options.MaxNestingDepth))
             {
                 var pos = Data.Length - 10;
                 pos = Math.Max(0, pos);
@@ -151,42 +151,61 @@ internal ref struct Scanner
         }
     }
 
-    public bool TryFindEndStream()
+    public bool TryFindEndStream(int minPosition = 0)
     {
+        if (Position < minPosition)
+        {
+            Position = minPosition;
+        }
         var pos = Data.Slice(Position).IndexOf(IndirectSequences.endstream);
         if (pos != -1)
         {
             Position += pos;
-            if (Data[Position - 1] == (byte)'\n')
-            {
-                Position--;
-            }
+            StripPrecedingEol(Data, minPosition, ref Position);
             return true;
         }
 
         var original = Position;
-        Position = 0;
+        Position = minPosition;
         pos = 0;
-        var lastPos = 0;
+        var lastPos = -1;
 
-        while (pos < original - Position && (pos = Data.Slice(Position).IndexOf(IndirectSequences.endstream)) != -1)
+        while (Position < original && (pos = Data.Slice(Position).IndexOf(IndirectSequences.endstream)) != -1)
         {
-            lastPos = Position + pos;
-            Position += pos + 1;
+            var foundAt = Position + pos;
+            if (foundAt >= original)
+            {
+                break;
+            }
+            lastPos = foundAt;
+            Position = foundAt + 1;
         }
 
-        if (lastPos == 0)
+        if (lastPos < minPosition)
         {
             Position = original;
             return false;
         }
 
         Position = lastPos;
-        if (Data[Position - 1] == (byte)'\n')
-        {
-            Position--;
-        }
+        StripPrecedingEol(Data, minPosition, ref Position);
         return true;
+
+        static void StripPrecedingEol(ReadOnlySpan<byte> data, int floor, ref int position)
+        {
+            if (position > floor && data[position - 1] == (byte)'\n')
+            {
+                position--;
+                if (position > floor && data[position - 1] == (byte)'\r')
+                {
+                    position--;
+                }
+            }
+            else if (position > floor && data[position - 1] == (byte)'\r')
+            {
+                position--;
+            }
+        }
     }
 
     public bool TryScanBackTokens(int count, int maxScan)

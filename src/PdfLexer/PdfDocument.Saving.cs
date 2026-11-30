@@ -67,13 +67,16 @@ public sealed partial class PdfDocument
         var cir = PdfIndirectRef.Create(catalog);
         trailer[PdfName.Root] = cir;
 
-        // remove page tree specific items
+        // remove page tree & xref stream specific items
         trailer.Remove(PdfName.Encrypt); // TODO support encryption
         trailer.Remove(PdfName.DecodeParms);
         trailer.Remove(PdfName.Filter);
         trailer.Remove(PdfName.Length);
         trailer.Remove(PdfName.Prev);
         trailer.Remove(PdfName.XRefStm);
+        trailer.Remove(PdfName.TypeName);
+        trailer.Remove(PdfName.W);
+        trailer.Remove(PdfName.Index);
 
 
 
@@ -125,12 +128,12 @@ public sealed partial class PdfDocument
         var dict = new PdfDictionary();
         var arr = new PdfArray();
         var ir = PdfIndirectRef.Create(dict);
-        var pageDicts = Pages.Select(x => x.NativeObject).ToList();
+        var pageDicts = new HashSet<PdfDictionary>(Pages.Select(x => x.NativeObject));
         var pageRefs = new List<PdfIndirectRef>();
         foreach (var page in Pages)
         {
             var pg = page.NativeObject.CloneShallow();
-            WritingUtil.RemovedUnusedLinks(pg, ir => pageDicts.Contains(ir.GetObject()));
+            WritingUtil.RemovedUnusedLinks(pg, ir => ir.GetObject() is PdfDictionary d && pageDicts.Contains(d));
             pg[PdfName.Parent] = ir;
             if (page.SourceRef != null)
             {

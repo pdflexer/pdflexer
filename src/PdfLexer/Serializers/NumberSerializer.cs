@@ -8,6 +8,11 @@ internal class NumberSerializer : ISerializer<PdfNumber>
     private byte[] miniBuffer = new byte[100];
     public void WriteToStream(PdfNumber obj, Stream stream)
     {
+        if (obj is PdfDoubleNumber db)
+        {
+            PdfLexer.Content.PdfNumberFormatting.WriteDouble(db.Value, stream);
+            return;
+        }
         var count = GetBytes(obj, miniBuffer);
         stream.Write(miniBuffer, 0, count);
     }
@@ -40,9 +45,10 @@ internal class NumberSerializer : ISerializer<PdfNumber>
         }
         else if (obj is PdfDoubleNumber db)
         {
-            if (!Utf8Formatter.TryFormat(db.Value, data, out var written))
+            var written = PdfLexer.Content.PdfNumberFormatting.FormatDouble(db.Value, data);
+            if (written < 0)
             {
-                throw new ApplicationException("Unable for write PdfNumber doube: " + Encoding.ASCII.GetString(data));
+                throw new ApplicationException("Unable for write PdfNumber double: " + db.Value);
             }
             return written;
         }

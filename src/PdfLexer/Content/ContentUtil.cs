@@ -5,20 +5,32 @@ namespace PdfLexer.Content;
 
 public class ContentUtil
 {
-    public static PdfDictionary ConvertInlineImagesToXObjs(ParsingContext ctx, PdfPage page, bool clone = false) 
-        => ConvertInlineImagesToXObjs(ctx, page.NativeObject, new HashSet<PdfStream>(), clone);
+    public static PdfDictionary ConvertInlineImagesToXObjs(ParsingContext ctx, PdfPage page, bool clone = false)
+        => ConvertInlineImagesToXObjs(
+            ctx,
+            page.NativeObject,
+            new Dictionary<PdfStream, (PdfStream Stream, PdfIndirectRef? Ref, bool Changed)>(ReferenceEqualityComparer.Instance),
+            new HashSet<PdfStream>(ReferenceEqualityComparer.Instance),
+            clone);
 
-    private static PdfStreamContents RunSingle(ParsingContext ctx, PdfDictionary xobjs, PdfDictionary resources, PdfStream str)
+    private static PdfStreamContents RunSingle(ParsingContext ctx, Func<PdfDictionary> getXObjs, Func<PdfDictionary> getResources, PdfStream str, out bool changed)
     {
         var fw = new ZLibLexerStream();
         var last = 0;
+        PdfDictionary? xobjs = null;
+        PdfDictionary? resources = null;
         using var buff = str.Contents.GetDecodedBuffer();
-        var scanner = new ContentStreamScanner(ctx, buff.GetData());
+        using var scanner = buff.GetScanner(ctx);
 
         while (scanner.Advance())
         {
             if (scanner.CurrentOperator == PdfOperatorType.EI && scanner.TryGetCurrentOperation<double>(out var op))
             {
+                if (xobjs == null)
+                {
+                    xobjs = getXObjs();
+                    resources = getResources();
+                }
                 var im = (InlineImage_Op<double>)op;
                 var i = 1;
                 var nm = "Im" + i;
@@ -27,7 +39,7 @@ public class ContentUtil
                     i++;
                     nm = "Im" + i;
                 }
-                var imageStream = im.ConvertToStream(resources);
+                var imageStream = im.ConvertToStream(resources!);
                 xobjs[nm] = imageStream.Indirect();
 
                 var start = scanner.Items[scanner.Position - 2].StartAt;
@@ -41,79 +53,210 @@ public class ContentUtil
 
         if (last != 0)
         {
+            changed = true;
             fw.Stream.Write(scanner.Data.Slice(last));
             return fw.Complete();
         }
         else
         {
+            changed = false;
             return str.Contents;
         }
     }
-    private static PdfDictionary ConvertInlineImagesToXObjs(ParsingContext ctx, PdfDictionary page, HashSet<PdfStream> callStack, bool clone=false)
-    {
-        var (pu, xo) = UpdateForms(ctx, page, callStack, clone);
-        page = pu;
 
-        var res = page.Get<PdfDictionary>(PdfName.Resources)!;
+    private static PdfDictionary ConvertInlineImagesToXObjs(
+        ParsingContext ctx,
+        PdfDictionary page,
+        Dictionary<PdfStream, (PdfStream Stream, PdfIndirectRef? Ref, bool Changed)> visited,
+        HashSet<PdfStream> active,
+        bool clone = false)
+    {
+        var (pu, getXObjs, getResources, _) = UpdateForms(ctx, page, visited, active, clone);
+        page = pu;
 
         var content = page.Get(PdfName.Contents);
         if (content == null) { return page; }
         switch (content.Type)
         {
             case PdfObjectType.StreamObj:
-                page[PdfName.Contents] = new PdfStream(RunSingle(ctx, xo, res, (PdfStream)content)).Indirect();
+                var single = (PdfStream)content;
+                var rawContent = page[PdfName.Contents];
+                var updatedContents = RunSingle(ctx, getXObjs, getResources, single, out var changed);
+                if (changed || rawContent is not PdfIndirectRef)
+                {
+                    page[PdfName.Contents] = new PdfStream(updatedContents).Indirect();
+                }
                 break;
             case PdfObjectType.ArrayObj:
                 var arr = (PdfArray)content;
                 var newArr = new PdfArray();
+                var anyChanged = false;
                 foreach (var item in arr)
                 {
-                    var ss = item.GetAs<PdfStream>();
-                    newArr.Add(new PdfStream(RunSingle(ctx, xo, res, ss)).Indirect());
+                    var ss = item.GetAsOrNull<PdfStream>();
+                    if (ss == null)
+                    {
+                        newArr.Add(item);
+                        continue;
+                    }
+                    var updatedItemContents = RunSingle(ctx, getXObjs, getResources, ss, out var itemChanged);
+                    if (itemChanged || item is not PdfIndirectRef)
+                    {
+                        anyChanged = true;
+                        newArr.Add(new PdfStream(updatedItemContents).Indirect());
+                    }
+                    else
+                    {
+                        newArr.Add(item);
+                    }
                 }
-                page[PdfName.Contents] = newArr;
+                if (anyChanged)
+                {
+                    page[PdfName.Contents] = newArr;
+                }
                 break;
         }
 
         return page;
     }
 
-    private static PdfStream ConvertInlineImagesToXObjsForm(ParsingContext ctx, PdfStream form, HashSet<PdfStream> callStack, bool clone = false)
+    private static (PdfStream Stream, PdfIndirectRef? Ref, bool Changed) ConvertInlineImagesToXObjsForm(
+        ParsingContext ctx,
+        PdfStream form,
+        Dictionary<PdfStream, (PdfStream Stream, PdfIndirectRef? Ref, bool Changed)> visited,
+        HashSet<PdfStream> active,
+        bool clone = false)
     {
-        if (callStack.Contains(form)) { return form; }
-        callStack.Add(form);
+        if (visited.TryGetValue(form, out var cached))
+        {
+            return cached;
+        }
+        if (!active.Add(form))
+        {
+            return (form, null, false);
+        }
 
-        var (dict, xo) = UpdateForms(ctx, form.Dictionary, callStack, clone);
-        var res = dict.Get<PdfDictionary>(PdfName.Resources)!;
+        try
+        {
+            var (dict, getXObjs, getResources, formsChanged) = UpdateForms(ctx, form.Dictionary, visited, active, clone);
+            var newContents = RunSingle(ctx, getXObjs, getResources, form, out var streamChanged);
 
-        form = new PdfStream(dict, RunSingle(ctx, xo, res, form));
+            if (!formsChanged && !streamChanged)
+            {
+                var result = (form, (PdfIndirectRef?)null, false);
+                visited[form] = result;
+                return result;
+            }
 
-        return form;
+            if (streamChanged)
+            {
+                var newForm = new PdfStream(dict, newContents);
+                var newRef = newForm.Indirect();
+                var result = (newForm, (PdfIndirectRef?)newRef, true);
+                visited[form] = result;
+                return result;
+            }
+
+            if (clone)
+            {
+                var newForm = new PdfStream(dict, form.Contents, false);
+                var newRef = newForm.Indirect();
+                var result = (newForm, (PdfIndirectRef?)newRef, true);
+                visited[form] = result;
+                return result;
+            }
+            else
+            {
+                // form.Dictionary was updated in-place; keep existing indirect reference in parent.
+                var result = (form, (PdfIndirectRef?)null, false);
+                visited[form] = result;
+                return result;
+            }
+        }
+        finally
+        {
+            active.Remove(form);
+        }
     }
 
-    private static (PdfDictionary Main, PdfDictionary XObjs) UpdateForms(ParsingContext ctx, PdfDictionary pageOrForm, HashSet<PdfStream> callStack, bool clone = false)
+    private static (PdfDictionary Main, Func<PdfDictionary> GetXObjs, Func<PdfDictionary> GetResources, bool Changed) UpdateForms(
+        ParsingContext ctx,
+        PdfDictionary pageOrForm,
+        Dictionary<PdfStream, (PdfStream Stream, PdfIndirectRef? Ref, bool Changed)> visited,
+        HashSet<PdfStream> active,
+        bool clone = false)
     {
-        var pr = pageOrForm.GetOrCreateValue<PdfDictionary>(PdfName.Resources);
-        var xo = pr.GetOrCreateValue<PdfDictionary>(PdfName.XObject);
-
         if (clone)
         {
             pageOrForm = pageOrForm.CloneShallow();
-            pr = pr.CloneShallow();
-            pageOrForm[PdfName.Resources] = pr;
-            xo = xo.CloneShallow();
-            pr[PdfName.XObject] = xo;
         }
 
-        foreach (var (name, item) in xo)
+        var existingPr = pageOrForm.Get<PdfDictionary>(PdfName.Resources);
+        var existingXo = existingPr?.Get<PdfDictionary>(PdfName.XObject);
+        PdfDictionary? pr = null;
+        PdfDictionary? xo = null;
+
+        PdfDictionary EnsureResources()
         {
-            var xoi = item.Resolve().GetAsOrNull<PdfStream>();
-            if (xoi == null) { continue; }
-            if (xoi.Dictionary.Get<PdfName>(PdfName.TYPE) == PdfName.Form)
+            if (pr != null)
             {
-                xo[name] = ConvertInlineImagesToXObjsForm(ctx, xoi, callStack, clone);
+                return pr;
+            }
+            if (clone)
+            {
+                pr = existingPr != null ? existingPr.CloneShallow() : new PdfDictionary();
+                pageOrForm[PdfName.Resources] = pr;
+            }
+            else
+            {
+                pr = pageOrForm.GetOrCreateValue<PdfDictionary>(PdfName.Resources);
+            }
+            return pr;
+        }
+
+        PdfDictionary EnsureXObjs()
+        {
+            if (xo != null)
+            {
+                return xo;
+            }
+            var res = EnsureResources();
+            if (clone)
+            {
+                xo = existingXo != null ? existingXo.CloneShallow() : new PdfDictionary();
+                res[PdfName.XObject] = xo;
+            }
+            else
+            {
+                xo = res.GetOrCreateValue<PdfDictionary>(PdfName.XObject);
+            }
+            return xo;
+        }
+
+        var changed = false;
+        if (existingXo != null)
+        {
+            foreach (var (name, item) in existingXo.ToList())
+            {
+                var xoi = item.Resolve().GetAsOrNull<PdfStream>();
+                if (xoi == null) { continue; }
+                if (xoi.Dictionary.Get<PdfName>(PdfName.Subtype) == PdfName.Form)
+                {
+                    var (updatedForm, updatedRef, formChanged) = ConvertInlineImagesToXObjsForm(ctx, xoi, visited, active, clone);
+                    if (formChanged)
+                    {
+                        EnsureXObjs()[name] = updatedRef ?? updatedForm.Indirect();
+                        changed = true;
+                    }
+                    else if (item is not PdfIndirectRef)
+                    {
+                        EnsureXObjs()[name] = xoi.Indirect();
+                        changed = true;
+                    }
+                }
             }
         }
-        return (pageOrForm, xo);
+
+        return (pageOrForm, EnsureXObjs, EnsureResources, changed);
     }
 }

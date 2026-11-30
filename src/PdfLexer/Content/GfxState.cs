@@ -90,11 +90,7 @@ public record GfxState<T> where T : struct, IFloatingPoint<T>
             x2 = FPC<T>.Util.FromPdfNumber<T>(glyph.BBox[2]);
             y2 = FPC<T>.Util.FromPdfNumber<T>(glyph.BBox[3]);
         }
-        var bl = GfxMatrix<T>.Identity with { E = x, F = y } * Text.TextRenderingMatrix;
-
-        var tr = GfxMatrix<T>.Identity with { E = x2, F = y2 } * Text.TextRenderingMatrix;
-
-        return new PdfRect<T> { LLx = bl.E, LLy = bl.F, URx = tr.E, URy = tr.F };
+        return Text.TextRenderingMatrix.GetTransformedBoundingBox(new PdfRect<T> { LLx = x, LLy = y, URx = x2, URy = y2 });
     }
 
     internal void ShiftTextMatrix(T tx, T ty)

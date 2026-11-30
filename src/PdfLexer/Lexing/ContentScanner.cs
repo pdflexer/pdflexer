@@ -21,6 +21,7 @@ public ref struct ContentScanner
     private readonly ParsingContext _ctx;
     private Scanner Scanner;
     private bool ImageScanned;
+    private bool _hasPeeked;
 
     public ContentScanner(ParsingContext ctx, ReadOnlySpan<byte> data, int position = 0)
     {
@@ -30,11 +31,12 @@ public ref struct ContentScanner
         CurrentOperator = PdfOperatorType.Unknown;
         Operands = new List<OperandInfo>(6);
         ImageScanned = false;
+        _hasPeeked = false;
     }
 
     public PdfOperatorType Peek()
     {
-        if (CurrentOperator != PdfOperatorType.Unknown)
+        if (_hasPeeked)
         {
             return CurrentOperator;
         }
@@ -56,6 +58,7 @@ public ref struct ContentScanner
             CurrentOperator = PdfOperator.GetType(Data, Scanner.Position, Scanner.CurrentLength);
         }
 
+        _hasPeeked = true;
         return CurrentOperator;
     }
 
@@ -63,6 +66,7 @@ public ref struct ContentScanner
     {
         if (CurrentOperator == PdfOperatorType.BI && !ImageScanned ) { GetImage<double>(true); }
         CurrentOperator = PdfOperatorType.Unknown;
+        _hasPeeked = false;
         Scanner.SkipCurrent();
         Operands.Clear();
     }

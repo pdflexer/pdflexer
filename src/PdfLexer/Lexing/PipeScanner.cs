@@ -6,15 +6,17 @@ namespace PdfLexer.Lexing;
 
 internal ref struct PipeScanner
 {
-    private ParsingContext Context;
-    private PipeReader Pipe;
+    private readonly ParsingContext Context;
+    private readonly PipeReader Pipe;
+    private readonly Eagerness? _eagerness;
     public SequenceReader<byte> Reader;
     public long CurrentOffset;
 
-    public PipeScanner(ParsingContext ctx, PipeReader pipe)
+    public PipeScanner(ParsingContext ctx, PipeReader pipe, Eagerness? eagerness = null)
     {
         Context = ctx;
         Pipe = pipe;
+        _eagerness = eagerness;
         IsCompleted = false;
         CurrentTokenType = PdfTokenType.TBD;
         Reader = default;
@@ -194,7 +196,7 @@ internal ref struct PipeScanner
 
         while (true)
         {
-            if (!NestedUtil.AdvanceToDictEnd(ref Reader, out _))
+            if (!NestedUtil.AdvanceToDictEnd(ref Reader, out _, Context.Options.MaxNestingDepth))
             {
                 if (IsCompleted)
                 {
@@ -214,7 +216,7 @@ internal ref struct PipeScanner
     {
         while (true)
         {
-            if (!NestedUtil.AdvanceToArrayEnd(ref Reader, out _))
+            if (!NestedUtil.AdvanceToArrayEnd(ref Reader, out _, Context.Options.MaxNestingDepth))
             {
                 if (IsCompleted)
                 {
@@ -247,7 +249,7 @@ internal ref struct PipeScanner
         {
             SkipDict();
         }
-        var obj = Context.GetPdfItem((PdfObjectType)CurrentTokenType, Reader.Sequence.Slice(CurrentStart, CurrentEnd - CurrentStart));
+        var obj = Context.GetPdfItem((PdfObjectType)CurrentTokenType, Reader.Sequence.Slice(CurrentStart, CurrentEnd - CurrentStart), _eagerness);
         CurrentTokenType = PdfTokenType.TBD;
         return obj;
     }

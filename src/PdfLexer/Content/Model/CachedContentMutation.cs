@@ -136,13 +136,17 @@ public class CachedContentMutation<T> where T : struct, IFloatingPoint<T>
 
     private FormContent<T>? RecursivelyApply(FormContent<T> form)
     {
-        var cacheKey = new FormCacheKey(form.GraphicsState.CTM, GetClippingHash(form.GraphicsState.Clipping));
+        var cacheKey = new FormCacheKey(
+            form.GraphicsState.CTM,
+            GetClippingHash(form.GraphicsState.Clipping),
+            GetInheritedStateHash(form.GraphicsState));
         if (_cache.TryGetValue(form.Stream, out var result)
             && result.TryGetValue(cacheKey, out var matches))
         {
             foreach (var cached in matches)
             {
-                if (!ClippingEqual(cached.Clipping, form.GraphicsState.Clipping))
+                if (!ClippingEqual(cached.Clipping, form.GraphicsState.Clipping)
+                    || !InheritedStateEqual(cached.State, form.GraphicsState))
                 {
                     continue;
                 }
@@ -150,29 +154,36 @@ public class CachedContentMutation<T> where T : struct, IFloatingPoint<T>
                 if (cached.Form == null) { return null; }
                 return new FormContent<T>
                 {
-                    GraphicsState = form.GraphicsState,
+                    GraphicsState = form.GraphicsState with { Clipping = null },
                     Stream = cached.Form.NativeObject
                 };
             }
         }
 
-        var parser = new ContentModelParser<T>(ParsingContext.Current, form.ParentPage ?? new PdfDictionary(), form.Stream, new GfxState<T> { CTM = form.GraphicsState.CTM });
+        var parser = new ContentModelParser<T>(ParsingContext.Current, form.ParentPage ?? new PdfDictionary(), form.Stream, form.GraphicsState with { Prev = null, Clipping = null, Text = new TxtState<T>() });
         var content = parser.Parse();
 
-        // clip items to form bbox to match existing clipping from form bbox
-        // -> we need to adjust bbox for moved items so can't use that
+        // PageContentScanner(ctx, page, form) already applies /Matrix and /BBox clipping when present.
+        // Only synthesize a fallback clip when /BBox is missing or malformed.
         var bbox = form.Stream.Dictionary.Get<PdfArray>(PdfName.BBox);
-        if (bbox == null) { bbox = PageSizeHelpers.GetMediaBox(PageSize.LETTER); }
-        var formBox = ((PdfRectangle)bbox).ToContentModel<T>();
-        formBox = form.GraphicsState.CTM.GetTransformedBoundingBox(formBox);
-        foreach (var item in content)
+        PdfRect<T>? fallbackBox = null;
+        if (bbox == null || bbox.Count < 4)
         {
-            if (item is IContentItem<T> leaf && item is not FormContent<T>)
+            var effectiveCtm = form.GraphicsState.CTM;
+            if (form.Stream.Dictionary.TryGetValue<PdfArray>(PdfName.Matrix, out var mtx, false) && mtx.Count >= 6)
             {
-                leaf.ClipFrom(form.GraphicsState);
-                leaf.ClipExcept(formBox);
+                var fm = new GfxMatrix<T>(
+                    FPC<T>.Util.FromPdfNumber<T>(mtx[0].GetAs<PdfNumber>()),
+                    FPC<T>.Util.FromPdfNumber<T>(mtx[1].GetAs<PdfNumber>()),
+                    FPC<T>.Util.FromPdfNumber<T>(mtx[2].GetAs<PdfNumber>()),
+                    FPC<T>.Util.FromPdfNumber<T>(mtx[3].GetAs<PdfNumber>()),
+                    FPC<T>.Util.FromPdfNumber<T>(mtx[4].GetAs<PdfNumber>()),
+                    FPC<T>.Util.FromPdfNumber<T>(mtx[5].GetAs<PdfNumber>()));
+                effectiveCtm = fm * effectiveCtm;
             }
+            fallbackBox = effectiveCtm.GetTransformedBoundingBox(((PdfRectangle)PageSizeHelpers.GetMediaBox(PageSize.LETTER)).ToContentModel<T>());
         }
+        ApplyClipping(content, form.GraphicsState, fallbackBox);
 
         var newContents = Apply(content);
 
@@ -257,7 +268,316 @@ public class CachedContentMutation<T> where T : struct, IFloatingPoint<T>
                 result[cacheKey] = entries;
             }
 
-            entries.Add(new CachedFormEntry(CloneClipping(form.GraphicsState.Clipping), value));
+            entries.Add(new CachedFormEntry(
+                CloneClipping(form.GraphicsState.Clipping),
+                form.GraphicsState with { Prev = null, Clipping = null, Text = new TxtState<T>() },
+                value));
+        }
+    }
+
+    private static void ApplyClipping(IEnumerable<IContentNode<T>> nodes, GfxState<T> outerState, PdfRect<T>? fallbackBox)
+    {
+        foreach (var item in nodes)
+        {
+            switch (item)
+            {
+                case FormContent<T> nestedForm:
+                    var gs = nestedForm.GraphicsState;
+                    if (outerState.Clipping != null)
+                    {
+                        var clipping = gs.Clipping != null
+                            ? gs.Clipping.ToList()
+                            : new List<IClippingSection<T>>();
+                        clipping.AddRange(outerState.Clipping);
+                        gs = gs with { Clipping = clipping };
+                    }
+                    if (fallbackBox != null)
+                    {
+                        gs = gs.ClipExcept(fallbackBox);
+                    }
+                    nestedForm.GraphicsState = gs;
+                    break;
+                case MarkedContentGroup<T> mcg:
+                    ApplyClipping(mcg.Children, outerState, fallbackBox);
+                    break;
+                case IContentItem<T> leaf:
+                    leaf.ClipFrom(outerState);
+                    if (fallbackBox != null)
+                    {
+                        leaf.ClipExcept(fallbackBox);
+                    }
+                    break;
+            }
+        }
+    }
+
+    private static int GetInheritedStateHash(GfxState<T> gs)
+    {
+        var hash = new HashCode();
+        hash.Add(gs.TextMode);
+        AddPdfObjectHash(ref hash, gs.FontObject);
+        hash.Add(gs.FontSize);
+        hash.Add(gs.TextHScale);
+        hash.Add(gs.TextRise);
+        hash.Add(gs.CharSpacing);
+        hash.Add(gs.WordSpacing);
+        hash.Add(gs.TextLeading);
+        hash.Add(gs.LineWidth);
+        hash.Add(gs.LineCap);
+        hash.Add(gs.LineJoin);
+        hash.Add(gs.MiterLimit);
+        hash.Add(gs.Flatness);
+        hash.Add(gs.RenderingIntent);
+        AddPdfObjectHash(ref hash, gs.ColorSpace);
+        AddPdfObjectHash(ref hash, gs.ColorSpaceStroking);
+        AddColorOpHash(ref hash, gs.Color);
+        AddColorOpHash(ref hash, gs.ColorStroking);
+        if (gs.Dashing != null)
+        {
+            hash.Add(gs.Dashing.dashPhase);
+            hash.Add(gs.Dashing.dashArray.Count);
+            foreach (var d in gs.Dashing.dashArray)
+            {
+                hash.Add(d);
+            }
+        }
+        if (gs.ExtDict != null)
+        {
+            hash.Add(gs.ExtDict.CTM);
+            AddPdfObjectHash(ref hash, gs.ExtDict.Dict);
+        }
+        return hash.ToHashCode();
+    }
+
+    private static void AddColorOpHash(ref HashCode hash, IPdfOperation? op)
+    {
+        if (op == null)
+        {
+            hash.Add(0);
+            return;
+        }
+        hash.Add(op.Type);
+        switch (op)
+        {
+            case rg_Op<T> c: hash.Add(c.r); hash.Add(c.g); hash.Add(c.b); break;
+            case RG_Op<T> c: hash.Add(c.r); hash.Add(c.g); hash.Add(c.b); break;
+            case g_Op<T> c: hash.Add(c.gray); break;
+            case G_Op<T> c: hash.Add(c.gray); break;
+            case k_Op<T> c: hash.Add(c.c); hash.Add(c.m); hash.Add(c.y); hash.Add(c.k); break;
+            case K_Op<T> c: hash.Add(c.c); hash.Add(c.m); hash.Add(c.y); hash.Add(c.k); break;
+            case sc_Op<T> c:
+                hash.Add(c.colorInfo.Count);
+                foreach (var v in c.colorInfo) hash.Add(v);
+                break;
+            case SC_Op<T> c:
+                hash.Add(c.colorInfo.Count);
+                foreach (var v in c.colorInfo) hash.Add(v);
+                break;
+            case scn_Op<T> c:
+                hash.Add(c.name);
+                hash.Add(RuntimeHelpers.GetHashCode(c.Pattern));
+                hash.Add(c.colorInfo.Count);
+                foreach (var v in c.colorInfo) hash.Add(v);
+                break;
+            case SCN_Op<T> c:
+                hash.Add(c.name);
+                hash.Add(RuntimeHelpers.GetHashCode(c.Pattern));
+                hash.Add(c.colorInfo.Count);
+                foreach (var v in c.colorInfo) hash.Add(v);
+                break;
+            default:
+                hash.Add(op);
+                break;
+        }
+    }
+
+    private static bool InheritedStateEqual(GfxState<T> a, GfxState<T> b)
+    {
+        if (a.TextMode != b.TextMode
+            || !PdfObjectEqual(a.FontObject, b.FontObject)
+            || a.FontSize != b.FontSize
+            || a.TextHScale != b.TextHScale
+            || a.TextRise != b.TextRise
+            || a.CharSpacing != b.CharSpacing
+            || a.WordSpacing != b.WordSpacing
+            || a.TextLeading != b.TextLeading
+            || a.LineWidth != b.LineWidth
+            || a.LineCap != b.LineCap
+            || a.LineJoin != b.LineJoin
+            || a.MiterLimit != b.MiterLimit
+            || a.Flatness != b.Flatness
+            || a.RenderingIntent != b.RenderingIntent
+            || !PdfObjectEqual(a.ColorSpace, b.ColorSpace)
+            || !PdfObjectEqual(a.ColorSpaceStroking, b.ColorSpaceStroking))
+        {
+            return false;
+        }
+
+        if (!ColorOpEqual(a.Color, b.Color) || !ColorOpEqual(a.ColorStroking, b.ColorStroking))
+        {
+            return false;
+        }
+
+        if (!DashEqual(a.Dashing, b.Dashing))
+        {
+            return false;
+        }
+
+        return ExtDictEqual(a.ExtDict, b.ExtDict);
+    }
+
+    private static bool ColorOpEqual(IPdfOperation? a, IPdfOperation? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a == null || b == null || a.GetType() != b.GetType()) return false;
+        return a switch
+        {
+            rg_Op<T> x => b is rg_Op<T> y && x.r == y.r && x.g == y.g && x.b == y.b,
+            RG_Op<T> x => b is RG_Op<T> y && x.r == y.r && x.g == y.g && x.b == y.b,
+            g_Op<T> x => b is g_Op<T> y && x.gray == y.gray,
+            G_Op<T> x => b is G_Op<T> y && x.gray == y.gray,
+            k_Op<T> x => b is k_Op<T> y && x.c == y.c && x.m == y.m && x.y == y.y && x.k == y.k,
+            K_Op<T> x => b is K_Op<T> y && x.c == y.c && x.m == y.m && x.y == y.y && x.k == y.k,
+            sc_Op<T> x => b is sc_Op<T> y && x.colorInfo.SequenceEqual(y.colorInfo),
+            SC_Op<T> x => b is SC_Op<T> y && x.colorInfo.SequenceEqual(y.colorInfo),
+            scn_Op<T> x => b is scn_Op<T> y && x.name == y.name && ReferenceEquals(x.Pattern, y.Pattern) && x.colorInfo.SequenceEqual(y.colorInfo),
+            SCN_Op<T> x => b is SCN_Op<T> y && x.name == y.name && ReferenceEquals(x.Pattern, y.Pattern) && x.colorInfo.SequenceEqual(y.colorInfo),
+            _ => Equals(a, b)
+        };
+    }
+
+    private static bool DashEqual(d_Op<T>? a, d_Op<T>? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a == null || b == null) return false;
+        return a.dashPhase == b.dashPhase && a.dashArray.SequenceEqual(b.dashArray);
+    }
+
+    private static bool ExtDictEqual(ExtGraphicsDict<T>? a, ExtGraphicsDict<T>? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a == null || b == null) return false;
+        return a.CTM == b.CTM && PdfObjectEqual(a.Dict, b.Dict);
+    }
+
+    private static void AddPdfObjectHash(ref HashCode hash, IPdfObject? obj, int depth = 0)
+    {
+        if (obj == null)
+        {
+            hash.Add(0);
+            return;
+        }
+
+        if (obj is NewIndirectRef nir)
+        {
+            obj = nir.Object;
+        }
+
+        if (obj is PdfIndirectRef ir)
+        {
+            hash.Add(ir);
+            return;
+        }
+
+        if (obj is PdfLazyObject || obj is PdfStream)
+        {
+            hash.Add(RuntimeHelpers.GetHashCode(obj));
+            return;
+        }
+
+        switch (obj)
+        {
+            case PdfDictionary dict:
+                if (depth >= 2)
+                {
+                    hash.Add(RuntimeHelpers.GetHashCode(dict));
+                    return;
+                }
+                hash.Add(dict.Count);
+                if (dict.Count <= 32)
+                {
+                    int dictAcc = 0;
+                    foreach (var (k, v) in dict)
+                    {
+                        var entryHash = new HashCode();
+                        entryHash.Add(k);
+                        AddPdfObjectHash(ref entryHash, v, depth + 1);
+                        dictAcc ^= entryHash.ToHashCode();
+                    }
+                    hash.Add(dictAcc);
+                }
+                else
+                {
+                    hash.Add(RuntimeHelpers.GetHashCode(dict));
+                }
+                break;
+            case PdfArray arr:
+                if (depth >= 2)
+                {
+                    hash.Add(RuntimeHelpers.GetHashCode(arr));
+                    return;
+                }
+                hash.Add(arr.Count);
+                int limit = Math.Min(arr.Count, 16);
+                for (var i = 0; i < limit; i++)
+                {
+                    AddPdfObjectHash(ref hash, arr[i], depth + 1);
+                }
+                break;
+            default:
+                hash.Add(obj);
+                break;
+        }
+    }
+
+    private static bool PdfObjectEqual(IPdfObject? a, IPdfObject? b, int depth = 0)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a == null || b == null) return false;
+
+        if (a is NewIndirectRef nira) a = nira.Object;
+        if (b is NewIndirectRef nirb) b = nirb.Object;
+        if (ReferenceEquals(a, b)) return true;
+        if (a == null || b == null) return false;
+
+        if (a is PdfIndirectRef || b is PdfIndirectRef)
+        {
+            return Equals(a, b);
+        }
+
+        if (a is PdfLazyObject || b is PdfLazyObject || a is PdfStream || b is PdfStream)
+        {
+            return ReferenceEquals(a, b);
+        }
+
+        if (a.Type != b.Type) return false;
+
+        switch (a)
+        {
+            case PdfDictionary da when b is PdfDictionary db:
+                if (depth >= 2 || da.Count > 32) return ReferenceEquals(da, db);
+                if (da.Count != db.Count) return false;
+                foreach (var (k, va) in da)
+                {
+                    if (!db.TryGetValue(k, out var vb) || !PdfObjectEqual(va, vb, depth + 1))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            case PdfArray aa when b is PdfArray ab:
+                if (depth >= 2) return ReferenceEquals(aa, ab);
+                if (aa.Count != ab.Count) return false;
+                for (var i = 0; i < aa.Count; i++)
+                {
+                    if (!PdfObjectEqual(aa[i], ab[i], depth + 1))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            default:
+                return Equals(a, b);
         }
     }
 
@@ -466,7 +786,7 @@ public class CachedContentMutation<T> where T : struct, IFloatingPoint<T>
         return Wrapped;
     }
 
-    private readonly record struct FormCacheKey(GfxMatrix<T> CTM, int ClippingHash);
+    private readonly record struct FormCacheKey(GfxMatrix<T> CTM, int ClippingHash, int StateHash);
 
-    private sealed record CachedFormEntry(List<IClippingSection<T>>? Clipping, XObjForm? Form);
+    private sealed record CachedFormEntry(List<IClippingSection<T>>? Clipping, GfxState<T> State, XObjForm? Form);
 }

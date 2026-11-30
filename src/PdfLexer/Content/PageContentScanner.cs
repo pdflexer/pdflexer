@@ -1,4 +1,4 @@
-﻿using PdfLexer.DOM;
+using PdfLexer.DOM;
 using System.Numerics;
 
 namespace PdfLexer.Content;
@@ -7,6 +7,7 @@ internal enum MultiPageState
 {
     Reading,
     ReadingForm,
+    InitForm,
     StartForm,
     CTMForm,
     ClipForm,
@@ -41,6 +42,8 @@ public ref struct PageContentScanner
 
     internal List<ScannerInfo> stack;
     internal ulong CurrentStreamId;
+    private Dictionary<PdfStream, ulong>? _syntheticStreamIds;
+    private ulong _nextSyntheticStreamId;
 
     public ContentStreamScanner Scanner;
     public PdfDictionary? CurrentForm;
@@ -73,6 +76,8 @@ public ref struct PageContentScanner
         CurrentFormName = null;
         SkipOps = -1;
         CurrentStreamId = 0;
+        _syntheticStreamIds = null;
+        _nextSyntheticStreamId = 0;
         Resources = page.Get<PdfDictionary>(PdfName.Resources) ?? new PdfDictionary();
         if (!page.TryGetValue(PdfName.Contents, out var contents))
         {
@@ -142,20 +147,21 @@ public ref struct PageContentScanner
         CurrentStream = null;
         CurrentFormName = null;
         SkipOps = -1;
+        _syntheticStreamIds = null;
+        _nextSyntheticStreamId = 0;
         CurrentStream = form;
         CurrentForm = form.Dictionary;
         CurrentFormName = "FNA";
         CurrentBuffer = form.Contents.GetDecodedBuffer(true);
         Scanner = CurrentBuffer.GetScanner(Context);
         CurrentStreamId = 0;
-        if (CurrentForm.Get<PdfArray>(PdfName.Matrix) != null)
+        var hasMtx = CurrentForm.Get<PdfArray>(PdfName.Matrix) is { Count: >= 6 };
+        var hasBox = CurrentForm.Get<PdfArray>(PdfName.BBox) is { Count: >= 4 };
+        if (hasMtx || hasBox)
         {
-            State = MultiPageState.CTMForm;
+            State = MultiPageState.InitForm;
         }
-        else if (CurrentForm.Get<PdfArray>(PdfName.BBox) != null)
-        {
-            State = MultiPageState.ClipForm;
-        } else
+        else
         {
             State = MultiPageState.ReadingForm;
         }
@@ -164,6 +170,27 @@ public ref struct PageContentScanner
 
     public bool Advance()
     {
+        if (State == MultiPageState.InitForm)
+        {
+            var mtx = CurrentForm?.Get<PdfArray>(PdfName.Matrix);
+            if (mtx != null && mtx.Count >= 6)
+            {
+                State = MultiPageState.CTMForm;
+                CurrentOperator = PdfOperatorType.cm;
+                return true;
+            }
+            var bbox = CurrentForm?.Get<PdfArray>(PdfName.BBox);
+            if (bbox != null && bbox.Count >= 4)
+            {
+                State = MultiPageState.ClipForm;
+                CurrentOperator = PdfOperatorType.re;
+                ClipOp = 0;
+                return true;
+            }
+            State = MultiPageState.ReadingForm;
+            return Advance();
+        }
+
         if (State == MultiPageState.StartForm)
         {
             return PushForm();
@@ -171,7 +198,8 @@ public ref struct PageContentScanner
 
         if (State == MultiPageState.CTMForm)
         {
-            if (CurrentForm?.ContainsKey(PdfName.BBox) ?? false)
+            var bbox = CurrentForm?.Get<PdfArray>(PdfName.BBox);
+            if (bbox != null && bbox.Count >= 4)
             {
                 State = MultiPageState.ClipForm;
                 ClipOp = 0;
@@ -227,6 +255,12 @@ public ref struct PageContentScanner
                     return true;
                 }
 
+                if (stack.Count >= Context.Options.MaxFormDepth)
+                {
+                    Context.Error("Max form depth exceeded: " + Context.Options.MaxFormDepth);
+                    return Advance();
+                }
+
                 NextForm = form;
                 NextFormName = doOp.name.Value;
                 State = MultiPageState.StartForm;
@@ -259,13 +293,28 @@ public ref struct PageContentScanner
 
                     var str = NextStreams[0];
                     using var tempBuff = str.Contents.GetDecodedBuffer(true);
-                    var temp = tempBuff.GetScanner(Context);
+                    using var temp = tempBuff.GetScanner(Context);
                     if (SkipOps > -1)
                     {
                         temp.SetPosition(SkipOps);
                     }
-                    temp.Advance();
-                    
+                    if (!temp.Advance())
+                    {
+                        var lo2 = Scanner.Items[Scanner.Items.Length - dc];
+                        var prev2 = Scanner.Data.Length - lo2.StartAt;
+                        Span<byte> tempData2 = new byte[prev2 + 1 + temp.Data.Length];
+                        Scanner.Data.Slice(lo2.StartAt).CopyTo(tempData2);
+                        tempData2[prev2] = (byte)' ';
+                        temp.Data.CopyTo(tempData2.Slice(prev2 + 1));
+                        NextStreams.RemoveAt(0);
+                        SkipOps = -1;
+                        Scanner.Dispose();
+                        Scanner = new ContentStreamScanner(Context, tempData2);
+                        CurrentBuffer?.Dispose();
+                        CurrentBuffer = null;
+                        return Advance();
+                    }
+
                     var dt = temp.GetDataForCurrent();
                     var lo = Scanner.Items[Scanner.Items.Length - dc];
                     var length = dt.Length;
@@ -275,6 +324,7 @@ public ref struct PageContentScanner
                     tempData[prev] = (byte)' ';
                     dt.CopyTo(tempData.Slice(prev + 1));
                     SkipOps = temp.Position;
+                    Scanner.Dispose();
                     Scanner = new ContentStreamScanner(Context, tempData);
 
                     CurrentBuffer?.Dispose();
@@ -285,7 +335,9 @@ public ref struct PageContentScanner
                 {
                     CurrentStream = NextStreams[0];
                     NextStreams.RemoveAt(0);
+                    Scanner.Dispose();
                     CurrentBuffer?.Dispose();
+                    CurrentBuffer = null;
                     CurrentBuffer = CurrentStream.Contents.GetDecodedBuffer(true);
                     Scanner = CurrentBuffer.GetScanner(Context);
                     UpdateCurrentStreamId();
@@ -301,13 +353,28 @@ public ref struct PageContentScanner
             
             if (!completed)
             {
+                Scanner.Dispose();
                 CurrentBuffer?.Dispose();
+                CurrentBuffer = null;
             }
             completed = true;
             return false;
         }
     }
     private bool completed = false;
+
+    public void Dispose()
+    {
+        Scanner.Dispose();
+        CurrentBuffer?.Dispose();
+        CurrentBuffer = null;
+        for (int i = 0; i < stack.Count; i++)
+        {
+            stack[i].Contents?.Dispose();
+        }
+        stack.Clear();
+        completed = true;
+    }
 
     public PdfOperatorType CurrentOperator;
 
@@ -332,7 +399,7 @@ public ref struct PageContentScanner
         if (State == MultiPageState.CTMForm)
         {
             var mtx = CurrentForm?.Get<PdfArray>(PdfName.Matrix);
-            if (mtx == null)
+            if (mtx == null || mtx.Count < 6)
             {
                 op = new cm_Op<T>(T.One, T.Zero, T.Zero, T.One, T.Zero, T.Zero);
             }
@@ -354,10 +421,10 @@ public ref struct PageContentScanner
             if (ClipOp == 0)
             {
                 var bbox = CurrentForm?.Get<PdfArray>(PdfName.BBox);
-                if (bbox == null)
+                if (bbox == null || bbox.Count < 4)
                 {
-                    State = MultiPageState.ReadingForm;
-                    return TryGetCurrentOperation<T>(out op);
+                    op = null;
+                    return false;
                 } else
                 {
                     var rect = (PdfRectangle)bbox;
@@ -404,6 +471,15 @@ public ref struct PageContentScanner
 
     private bool PushForm()
     {
+        if (stack.Count >= Context.Options.MaxFormDepth)
+        {
+            Context.Error("Max form depth exceeded: " + Context.Options.MaxFormDepth);
+            NextForm = null;
+            NextFormName = null;
+            State = CurrentForm != null ? MultiPageState.ReadingForm : MultiPageState.Reading;
+            CurrentOperator = PdfOperatorType.Q;
+            return true;
+        }
         stack.Add(new ScannerInfo
         {
             Contents = CurrentBuffer!,
@@ -414,6 +490,8 @@ public ref struct PageContentScanner
             Resources = Resources,
         });
 
+        CurrentBuffer = null;
+        Scanner.Dispose();
         CurrentStream = NextForm;
         CurrentForm = NextForm!.Dictionary;
         CurrentFormName = NextFormName;
@@ -427,13 +505,15 @@ public ref struct PageContentScanner
         var fr = CurrentForm.Get<PdfDictionary>(PdfName.Resources);
         Resources = GetResources(Resources, fr);
 
-        if (CurrentForm.Get<PdfArray>(PdfName.Matrix) != null)
+        var fmtx = CurrentForm.Get<PdfArray>(PdfName.Matrix);
+        var fbbox = CurrentForm.Get<PdfArray>(PdfName.BBox);
+        if (fmtx != null && fmtx.Count >= 6)
         {
             State = MultiPageState.CTMForm;
             CurrentOperator = PdfOperatorType.cm;
             return true;
         }
-        else if (CurrentForm.Get<PdfArray>(PdfName.BBox) != null)
+        else if (fbbox != null && fbbox.Count >= 4)
         {
             State = MultiPageState.ClipForm;
             CurrentOperator = PdfOperatorType.re;
@@ -453,6 +533,7 @@ public ref struct PageContentScanner
         var prev = stack[lastIndex];
         State = prev.Form ? MultiPageState.ReadingForm : MultiPageState.Reading;
         stack.RemoveAt(lastIndex);
+        Scanner.Dispose();
         CurrentBuffer?.Dispose();
         CurrentBuffer = prev.Contents;
         CurrentStream = prev.Stream;
@@ -473,6 +554,19 @@ public ref struct PageContentScanner
             CurrentStreamId = 0;
             return;
         }
+        var oid = CurrentStream.Contents.ObjectId;
+        if (oid != 0)
+        {
+            CurrentStreamId = oid;
+            return;
+        }
+        _syntheticStreamIds ??= new Dictionary<PdfStream, ulong>();
+        if (!_syntheticStreamIds.TryGetValue(CurrentStream, out oid))
+        {
+            oid = (1UL << 48) + (++_nextSyntheticStreamId);
+            _syntheticStreamIds[CurrentStream] = oid;
+        }
+        CurrentStreamId = oid;
     }
 
     internal bool TryGetForm(PdfName name, [NotNullWhen(true)] out PdfStream? found)

@@ -129,7 +129,11 @@ public class MarkedContentGroup<T> : IContentGroup<T>, IContentContainer<T> wher
     {
         GraphicsState = GraphicsState with
         {
-            CTM = transformation * GraphicsState.CTM
+            CTM = transformation * GraphicsState.CTM,
+            Clipping = GraphicsState.Clipping == null ? null :
+                GraphicsState.Clipping.Select(x => { var c = x.ShallowClone(); c.TM = transformation * c.TM; return c; }).ToList(),
+            ExtDict = GraphicsState.ExtDict == null ? null :
+                GraphicsState.ExtDict with { CTM = transformation * GraphicsState.ExtDict.CTM }
         };
         foreach (var child in Children)
         {
@@ -144,7 +148,11 @@ public class MarkedContentGroup<T> : IContentGroup<T>, IContentContainer<T> wher
     {
         GraphicsState = GraphicsState with
         {
-            CTM = GraphicsState.CTM * transformation
+            CTM = GraphicsState.CTM * transformation,
+            Clipping = GraphicsState.Clipping == null ? null :
+                GraphicsState.Clipping.Select(x => { var c = x.ShallowClone(); c.TM = c.TM * transformation; return c; }).ToList(),
+            ExtDict = GraphicsState.ExtDict == null ? null :
+                GraphicsState.ExtDict with { CTM = GraphicsState.ExtDict.CTM * transformation }
         };
         foreach (var child in Children)
         {

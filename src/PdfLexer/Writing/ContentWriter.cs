@@ -135,6 +135,7 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
     public ContentWriter<T> LineJoin(JoinStyle c)
     {
         EnsureNotPathState();
+        new j_Op<T>((int)c).Apply(ref GfxState);
         j_Op<T>.WriteLn((int)c, Writer.Stream);
         return this;
     }
@@ -143,6 +144,7 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
     {
         EnsureNotPathState();
         if (scale != T.One) { w *= scale; }
+        new w_Op<T>(w).Apply(ref GfxState);
         w_Op<T>.WriteLn(w, Writer.Stream);
         return this;
     }
@@ -150,6 +152,7 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
     public ContentWriter<T> LineCap(CapStyle c)
     {
         EnsureNotPathState();
+        new J_Op<T>((int)c).Apply(ref GfxState);
         J_Op<T>.WriteLn((int)c, Writer.Stream);
         return this;
     }
@@ -175,8 +178,9 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
     public ContentWriter<T> ScaleAt(T xs, T ys, T xLoc, T yLoc)
     {
         EnsureInPageState();
-        var xp = -(xs * xLoc);
-        var yp = -(ys * yLoc);
+        if (scale != T.One) { xLoc *= scale; yLoc *= scale; }
+        var xp = xLoc - (xs * xLoc);
+        var yp = yLoc - (ys * yLoc);
         var cm = new GfxMatrix<T>(xs, T.Zero, T.Zero, ys, xp, yp);
 
         cm_Op<T>.Apply(ref GfxState, cm);
@@ -199,10 +203,12 @@ public partial class ContentWriter<T> where T : struct, IFloatingPoint<T>
         var cos = FPC<T>.Util.FromDouble<T>(Math.Cos(dr)); // TODO
         var sin = FPC<T>.Util.FromDouble<T>(Math.Sin(dr)); // TODO
 
+        var e = x - cos * x + sin * y;
+        var f = y - sin * x - cos * y;
         var cm = new GfxMatrix<T>(
             cos, sin,
             -sin, cos,
-            x, y);
+            e, f);
 
         cm_Op<T>.Apply(ref GfxState, cm);
         cm_Op<T>.WriteLn(cm, Writer.Stream);
