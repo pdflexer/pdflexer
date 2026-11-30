@@ -203,6 +203,21 @@ internal static class PdfNumberFormatting
             destination[0] = (byte)'0';
             return 1;
         }
+        if (destination.Length >= 32)
+        {
+            if (!Utf8Formatter.TryFormat(val, destination, out int written))
+            {
+                return -1;
+            }
+            int eIdx = destination[..written].IndexOfAny((byte)'E', (byte)'e');
+            if (eIdx < 0)
+            {
+                return TrimAndNormalize(destination, written);
+            }
+            Span<byte> sciScratch = stackalloc byte[32];
+            destination[..written].CopyTo(sciScratch);
+            return ExpandScientificToFixed(sciScratch[..written], eIdx, destination);
+        }
         Span<byte> scratch = stackalloc byte[32];
         if (!Utf8Formatter.TryFormat(val, scratch, out int len))
         {
@@ -218,6 +233,21 @@ internal static class PdfNumberFormatting
             if (destination.Length < 1) return -1;
             destination[0] = (byte)'0';
             return 1;
+        }
+        if (destination.Length >= 32)
+        {
+            if (!Utf8Formatter.TryFormat(val, destination, out int written))
+            {
+                return -1;
+            }
+            int eIdx = destination[..written].IndexOfAny((byte)'E', (byte)'e');
+            if (eIdx < 0)
+            {
+                return TrimAndNormalize(destination, written);
+            }
+            Span<byte> sciScratch = stackalloc byte[32];
+            destination[..written].CopyTo(sciScratch);
+            return ExpandScientificToFixed(sciScratch[..written], eIdx, destination);
         }
         Span<byte> scratch = stackalloc byte[32];
         if (!Utf8Formatter.TryFormat(val, scratch, out int len))

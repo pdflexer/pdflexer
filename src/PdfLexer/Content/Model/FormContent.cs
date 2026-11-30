@@ -49,10 +49,9 @@ public class FormContent<T> : IContentGroup<T> where T : struct, IFloatingPoint<
                 FPC<T>.Util.FromPdfNumber<T>(mtx[5].GetAs<PdfNumber>()));
             ctm = fm * ctm;
         }
-        var bb = form.BBox != null && form.BBox.NativeObject.Count >= 4
-            ? form.BBox.ToContentModel<T>()
-            : new PdfRect<T> { LLx = T.Zero, LLy = T.Zero, URx = T.One, URy = T.One };
-        return ctm.GetTransformedBoundingBox(bb);
+        return form.BBox != null && form.BBox.NativeObject.Count >= 4
+            ? ctm.GetTransformedBoundingBox(form.BBox.ToContentModel<T>())
+            : ctm.GetTransformedBoundingBox(T.Zero, T.Zero, T.One, T.One);
     }
 
     // not able to accurately get bounding box for form

@@ -42,76 +42,106 @@ internal class XRefParser
             results = StructuralRepairs.BuildFromRawData(_ctx, str);
         }
 
-        var entries = new Dictionary<ulong, XRefEntry>();
-        var seenByObjNum = new Dictionary<int, ulong>();
-        Dictionary<int, List<ulong>>? extraByObjNum = null;
-        foreach (var entry in results.Refs)
+        var entries = new Dictionary<ulong, XRefEntry>(results.Refs.Count);
+        bool uniqueObjNums = true;
+        int prevObjNum = -1;
+        for (int i = 0; i < results.Refs.Count; i++)
         {
-            var objNum = entry.Reference.ObjectNumber;
-            var id = entry.Reference.GetId();
-            if (entry.IsFree)
+            int objNum = results.Refs[i].Reference.ObjectNumber;
+            if (objNum <= prevObjNum)
             {
-                if (seenByObjNum.TryGetValue(objNum, out var prevId) && prevId != id)
-                {
-                    entries.Remove(prevId);
-                }
-                if (extraByObjNum != null && extraByObjNum.TryGetValue(objNum, out var extras))
-                {
-                    foreach (var exId in extras)
-                    {
-                        if (exId != id)
-                        {
-                            entries.Remove(exId);
-                        }
-                    }
-                    extras.Clear();
-                }
-                seenByObjNum[objNum] = id;
+                uniqueObjNums = false;
+                break;
             }
-            else
+            prevObjNum = objNum;
+        }
+
+        if (uniqueObjNums)
+        {
+            for (int i = 0; i < results.Refs.Count; i++)
             {
-                if (!seenByObjNum.TryGetValue(objNum, out var existingId))
+                var entry = results.Refs[i];
+                entries[entry.Reference.GetId()] = entry;
+            }
+        }
+        else
+        {
+            var seenByObjNum = new Dictionary<int, ulong>(results.Refs.Count);
+            Dictionary<int, List<ulong>>? extraByObjNum = null;
+            foreach (var entry in results.Refs)
+            {
+                var objNum = entry.Reference.ObjectNumber;
+                var id = entry.Reference.GetId();
+                if (entry.IsFree)
                 {
+                    if (seenByObjNum.TryGetValue(objNum, out var prevId) && prevId != id)
+                    {
+                        entries.Remove(prevId);
+                    }
+                    if (extraByObjNum != null && extraByObjNum.TryGetValue(objNum, out var extras))
+                    {
+                        foreach (var exId in extras)
+                        {
+                            if (exId != id)
+                            {
+                                entries.Remove(exId);
+                            }
+                        }
+                        extras.Clear();
+                    }
                     seenByObjNum[objNum] = id;
                 }
-                else if (existingId != id)
+                else
                 {
-                    extraByObjNum ??= new Dictionary<int, List<ulong>>();
-                    if (!extraByObjNum.TryGetValue(objNum, out var extras))
+                    if (!seenByObjNum.TryGetValue(objNum, out var existingId))
                     {
-                        extras = new List<ulong>();
-                        extraByObjNum[objNum] = extras;
+                        seenByObjNum[objNum] = id;
                     }
-                    if (!extras.Contains(id))
+                    else if (existingId != id)
                     {
-                        extras.Add(id);
+                        extraByObjNum ??= new Dictionary<int, List<ulong>>();
+                        if (!extraByObjNum.TryGetValue(objNum, out var extras))
+                        {
+                            extras = new List<ulong>();
+                            extraByObjNum[objNum] = extras;
+                        }
+                        if (!extras.Contains(id))
+                        {
+                            extras.Add(id);
+                        }
                     }
                 }
+                entries[id] = entry;
             }
-            entries[id] = entry;
         }
-        UpdateRefs(entries.Values);
+        UpdateRefs(entries);
 
         pdf.Document.IsEncrypted = results.Trailer?.ContainsKey(PdfName.Encrypt) ?? false;
         return (entries, results.Trailer);
 
-        void UpdateRefs(IEnumerable<XRefEntry> refs)
+        void UpdateRefs(Dictionary<ulong, XRefEntry> entryMap)
         {
-            foreach (var entry in refs)
+            if (entryMap.Count == 0)
+            {
+                return;
+            }
+            var ordered = new List<XRefEntry>(entryMap.Count);
+            foreach (var entry in entryMap.Values)
             {
                 if (entry.Type == XRefType.Normal && !entry.IsFree)
                 {
                     entry.Source = pdf;
+                    if (entry.Offset >= 0 && entry.Offset < pdf.TotalBytes)
+                    {
+                        ordered.Add(entry);
+                    }
                 }
             }
-            var ordered = refs
-                .Where(x => x.Type == XRefType.Normal && !x.IsFree && x.Offset >= 0 && x.Offset < pdf.TotalBytes)
-                .OrderBy(x => x.Offset)
-                .ToList();
             if (ordered.Count == 0)
             {
                 return;
             }
+            ordered.Sort(static (a, b) => a.Offset.CompareTo(b.Offset));
             for (var i = 0; i < ordered.Count; i++)
             {
                 var entry = ordered[i];
@@ -307,7 +337,17 @@ internal class XRefParser
             }
         }
 
-        var entries = new List<XRefEntry>();
+        if (sections.Count == 1)
+        {
+            return (sections[0], original ?? new PdfDictionary());
+        }
+
+        int totalCount = 0;
+        for (int s = 0; s < sections.Count; s++)
+        {
+            totalCount += sections[s].Count;
+        }
+        var entries = new List<XRefEntry>(totalCount);
         for (int s = sections.Count - 1; s >= 0; s--)
         {
             entries.AddRange(sections[s]);

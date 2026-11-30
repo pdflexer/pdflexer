@@ -107,42 +107,44 @@ public record struct GfxMatrix<T> where T : struct, IFloatingPoint<T>
     /// </summary>
     /// <param name="rect"></param>
     /// <returns></returns>
-    internal PdfRect<T> GetTransformedBoundingBox(PdfRect<T> rect)
+    internal void GetTransformedBoundingBox(T llx, T lly, T urx, T ury, out T outLlx, out T outLly, out T outUrx, out T outUry)
     {
         if (B != T.Zero || C != T.Zero)
         {
-            var x1 = A * rect.LLx + C * rect.LLy + E;
-            var y1 = B * rect.LLx + D * rect.LLy + F;
-            var x2 = A * rect.URx + C * rect.URy + E;
-            var y2 = B * rect.URx + D * rect.URy + F;
-            var x11 = A * rect.LLx + C * rect.URy + E; // top left
-            var y11 = B * rect.LLx + D * rect.URy + F; // top left
-            var x22 = A * rect.URx + C * rect.LLy + E; // lower right
-            var y22 = B * rect.URx + D * rect.LLy + F; // lower right
-            return new PdfRect<T>
-            {
-                LLx = T.Min(T.Min(x1, x2), T.Min(x11, x22)),
-                LLy = T.Min(T.Min(y1, y2), T.Min(y11, y22)),
-                URx = T.Max(T.Max(x1, x2), T.Max(x11, x22)),
-                URy = T.Max(T.Max(y1, y2), T.Max(y11, y22))
-            };
+            var x1 = A * llx + C * lly + E;
+            var y1 = B * llx + D * lly + F;
+            var x2 = A * urx + C * ury + E;
+            var y2 = B * urx + D * ury + F;
+            var x11 = A * llx + C * ury + E; // top left
+            var y11 = B * llx + D * ury + F; // top left
+            var x22 = A * urx + C * lly + E; // lower right
+            var y22 = B * urx + D * lly + F; // lower right
+            outLlx = T.Min(T.Min(x1, x2), T.Min(x11, x22));
+            outLly = T.Min(T.Min(y1, y2), T.Min(y11, y22));
+            outUrx = T.Max(T.Max(x1, x2), T.Max(x11, x22));
+            outUry = T.Max(T.Max(y1, y2), T.Max(y11, y22));
         }
         else
         {
-            var x1 = A * rect.LLx + E;
-            var y1 = D * rect.LLy + F;
-            var x2 = A * rect.URx + E;
-            var y2 = D * rect.URy + F;
-            return new PdfRect<T>
-            {
-                LLx = T.Min(x1, x2),
-                LLy = T.Min(y1, y2),
-                URx = T.Max(x1, x2),
-                URy = T.Max(y1, y2)
-            };
+            var x1 = A * llx + E;
+            var y1 = D * lly + F;
+            var x2 = A * urx + E;
+            var y2 = D * ury + F;
+            outLlx = T.Min(x1, x2);
+            outLly = T.Min(y1, y2);
+            outUrx = T.Max(x1, x2);
+            outUry = T.Max(y1, y2);
         }
-
     }
+
+    internal PdfRect<T> GetTransformedBoundingBox(T llx, T lly, T urx, T ury)
+    {
+        GetTransformedBoundingBox(llx, lly, urx, ury, out var outLlx, out var outLly, out var outUrx, out var outUry);
+        return new PdfRect<T> { LLx = outLlx, LLy = outLly, URx = outUrx, URy = outUry };
+    }
+
+    internal PdfRect<T> GetTransformedBoundingBox(PdfRect<T> rect)
+        => GetTransformedBoundingBox(rect.LLx, rect.LLy, rect.URx, rect.URy);
 
     internal PdfPoint<T> GetTransformedPoint(PdfPoint<T> pt)
     {

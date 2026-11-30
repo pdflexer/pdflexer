@@ -4,10 +4,72 @@ namespace PdfLexer.Parsers.Nested;
 
 internal class NestedParser
 {
+    private const int MaxPooledStackCapacity = 256;
+    private const int MaxPooledBagCapacity = 512;
+    private const int MaxBagPoolSize = 8;
+
     private readonly ParsingContext _ctx;
+    private List<ObjParseState>? _cachedStack;
+    private List<IPdfObject>? _cachedTopBag;
+    private Stack<List<IPdfObject>>? _bagPool;
+
     public NestedParser(ParsingContext ctx)
     {
         _ctx = ctx;
+    }
+
+    private List<ObjParseState> RentStack()
+    {
+        var s = _cachedStack;
+        if (s != null)
+        {
+            _cachedStack = null;
+            return s;
+        }
+        return new List<ObjParseState>(4);
+    }
+
+    private void ReturnStack(List<ObjParseState>? stack)
+    {
+        if (stack != null && _cachedStack == null && stack.Capacity <= MaxPooledStackCapacity)
+        {
+            stack.Clear();
+            _cachedStack = stack;
+        }
+    }
+
+    private List<IPdfObject> RentBag()
+    {
+        var top = _cachedTopBag;
+        if (top != null)
+        {
+            _cachedTopBag = null;
+            return top;
+        }
+        if (_bagPool != null && _bagPool.Count > 0)
+        {
+            return _bagPool.Pop();
+        }
+        return new List<IPdfObject>(10);
+    }
+
+    private void ReturnBag(List<IPdfObject>? bag)
+    {
+        if (bag == null || bag.Capacity > MaxPooledBagCapacity)
+        {
+            return;
+        }
+        bag.Clear();
+        if (_cachedTopBag == null)
+        {
+            _cachedTopBag = bag;
+            return;
+        }
+        _bagPool ??= new Stack<List<IPdfObject>>(4);
+        if (_bagPool.Count < MaxBagPoolSize)
+        {
+            _bagPool.Push(bag);
+        }
     }
 
     public IPdfObject ParseNestedItem(PdfDocument? doc, ReadOnlySpan<byte> buffer, int startAt, out int itemEnd, Eagerness? eagerness = null)
@@ -79,19 +141,17 @@ internal class NestedParser
                                 {
                                     throw new PdfLexerException($"Maximum nesting depth ({maxDepth}) exceeded.");
                                 }
-                                stateStack ??= new List<ObjParseState>(4);
+                                stateStack ??= RentStack();
                                 stateStack.Add(currentState);
                                 currentState = default;
                                 currentState.State = ParseState.ReadDict;
-                                currentState.Bag ??= new List<IPdfObject>(10);
-                                currentState.Bag.Clear();
+                                currentState.Bag = RentBag();
                                 startAt += currentLength;
                                 continue;
                         }
                     }
                     currentState.State = ParseState.ReadDict;
-                    currentState.Bag ??= new List<IPdfObject>(10);
-                    currentState.Bag.Clear();
+                    currentState.Bag = RentBag();
                     startAt += currentLength;
                     continue;
                 case PdfTokenType.ArrayStart:
@@ -118,19 +178,17 @@ internal class NestedParser
                                 {
                                     throw new PdfLexerException($"Maximum nesting depth ({maxDepth}) exceeded.");
                                 }
-                                stateStack ??= new List<ObjParseState>(4);
+                                stateStack ??= RentStack();
                                 stateStack.Add(currentState);
                                 currentState = default;
                                 currentState.State = ParseState.ReadArray;
-                                currentState.Bag ??= new List<IPdfObject>(10);
-                                currentState.Bag.Clear();
+                                currentState.Bag = RentBag();
                                 startAt += currentLength;
                                 continue;
                         }
                     }
                     currentState.State = ParseState.ReadArray;
-                    currentState.Bag ??= new List<IPdfObject>(10);
-                    currentState.Bag.Clear();
+                    currentState.Bag = RentBag();
                     startAt += currentLength;
                     continue;
                 case PdfTokenType.IndirectRef:
@@ -144,7 +202,12 @@ internal class NestedParser
                         startAt += currentLength;
                         continue;
                     }
-                    currentState.Dict = currentState.GetDictionaryFromBag(_ctx, doc);
+                    {
+                        var finishedBag = currentState.Bag;
+                        currentState.Dict = currentState.GetDictionaryFromBag(_ctx, doc);
+                        currentState.Bag = null!;
+                        ReturnBag(finishedBag);
+                    }
                     if (stateStack != null && stateStack.Count > 0)
                     {
                         var last = stateStack[^1];
@@ -167,7 +230,12 @@ internal class NestedParser
                         startAt += currentLength;
                         continue;
                     }
-                    currentState.Array = currentState.GetArrayFromBag(doc);
+                    {
+                        var finishedBag = currentState.Bag;
+                        currentState.Array = currentState.GetArrayFromBag(doc);
+                        currentState.Bag = null!;
+                        ReturnBag(finishedBag);
+                    }
                     if (stateStack != null && stateStack.Count > 0)
                     {
                         var last = stateStack[^1];
@@ -213,6 +281,7 @@ internal class NestedParser
         }
 
         IPdfObject obj = (IPdfObject)currentState.Dict ?? currentState.Array;
+        ReturnStack(stateStack);
         return obj;
 
         void AddLazyValue(int startPos, int length, PdfTokenType type, bool hadIndirect)
@@ -229,9 +298,11 @@ internal class NestedParser
         _ctx.Error("Parsing ended unexpectedly for looking nested item end: " + info);
         if (!currentState.IsParsing())
         {
+            ReturnStack(stateStack);
             return PdfNull.Value;
         }
 
+        var topBag = currentState.Bag;
         if (currentState.State == ParseState.ReadDict)
         {
             currentState.Dict = currentState.GetDictionaryFromBag(_ctx, doc);
@@ -240,6 +311,8 @@ internal class NestedParser
         {
             currentState.Array = currentState.GetArrayFromBag(doc);
         }
+        currentState.Bag = null!;
+        ReturnBag(topBag);
 
         while (stateStack != null && stateStack.Count > 0)
         {
@@ -248,6 +321,7 @@ internal class NestedParser
             currentState = last;
             stateStack.RemoveAt(stateStack.Count - 1);
 
+            var bag = currentState.Bag;
             if (currentState.State == ParseState.ReadDict)
             {
                 currentState.Dict = currentState.GetDictionaryFromBag(_ctx, doc);
@@ -256,8 +330,11 @@ internal class NestedParser
             {
                 currentState.Array = currentState.GetArrayFromBag(doc);
             }
+            currentState.Bag = null!;
+            ReturnBag(bag);
         }
         IPdfObject obj = (IPdfObject)currentState.Dict ?? currentState.Array;
+        ReturnStack(stateStack);
         return obj;
     }
 }

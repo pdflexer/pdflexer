@@ -28,7 +28,7 @@ public record class ImageContent<T> : IContentGroup<T>, ISinglePartCopy<T> where
 
     public PdfRect<T> GetBoundingBox()
     {
-        return GraphicsState.CTM.GetTransformedBoundingBox(new PdfRect<T> { LLx = T.Zero, LLy = T.Zero, URx = T.One, URy = T.One });
+        return GraphicsState.CTM.GetTransformedBoundingBox(T.Zero, T.Zero, T.One, T.One);
     }
 
     ISinglePartCopy<T> ISinglePartCopy<T>.Clone()

@@ -58,13 +58,13 @@ internal static class PdfSequenceLexer
         {
             case (byte)'t':
                 {
-                    var m1 = TryMatchKeyword(ref reader, BoolParser.truebytes);
+                    var m1 = TryMatchKeyword(ref reader, BoolParser.truebytes, isCompleted);
                     if (m1 == KeywordMatch.Matched)
                     {
                         type = PdfTokenType.BooleanObj;
                         return true;
                     }
-                    var m2 = TryMatchKeyword(ref reader, XRefParser.Trailer);
+                    var m2 = TryMatchKeyword(ref reader, XRefParser.Trailer, isCompleted);
                     if (m2 == KeywordMatch.Matched)
                     {
                         type = PdfTokenType.Trailer;
@@ -78,7 +78,7 @@ internal static class PdfSequenceLexer
                 }
             case (byte)'f':
                 {
-                    var m = TryMatchKeyword(ref reader, BoolParser.falsebytes);
+                    var m = TryMatchKeyword(ref reader, BoolParser.falsebytes, isCompleted);
                     if (m == KeywordMatch.Matched)
                     {
                         type = PdfTokenType.BooleanObj;
@@ -89,7 +89,7 @@ internal static class PdfSequenceLexer
                 }
             case (byte)'n':
                 {
-                    var m = TryMatchKeyword(ref reader, PdfNull.NullBytes);
+                    var m = TryMatchKeyword(ref reader, PdfNull.NullBytes, isCompleted);
                     if (m == KeywordMatch.Matched)
                     {
                         type = PdfTokenType.NullObj;
@@ -100,19 +100,30 @@ internal static class PdfSequenceLexer
                 }
             case (byte)'d':
                 {
-                    var m0 = TryMatchKeyword(ref reader, "d0"u8);
-                    if (m0 == KeywordMatch.Matched)
+                    if (reader.Remaining < 2)
                     {
-                        type = PdfTokenType.Unknown;
-                        return true;
+                        if (!isCompleted) { return false; }
+                        break;
                     }
-                    var m1 = TryMatchKeyword(ref reader, "d1"u8);
-                    if (m1 == KeywordMatch.Matched)
+                    reader.Advance(1);
+                    reader.TryPeek(out byte d2);
+                    if (d2 == (byte)'0' || d2 == (byte)'1')
                     {
-                        type = PdfTokenType.Unknown;
-                        return true;
+                        if (reader.Remaining < 2 && !isCompleted)
+                        {
+                            reader.Rewind(1);
+                            return false;
+                        }
+                        reader.Advance(1);
+                        if (!reader.TryPeek(out byte d3) || CommonUtil.IsDelimiterOrWhiteSpace(d3))
+                        {
+                            type = PdfTokenType.Unknown;
+                            return true;
+                        }
+                        reader.Rewind(2);
+                        break;
                     }
-                    if (m0 == KeywordMatch.NeedMoreData || m1 == KeywordMatch.NeedMoreData) { return false; }
+                    reader.Rewind(1);
                     break;
                 }
             case (byte)'(':
@@ -197,13 +208,17 @@ internal static class PdfSequenceLexer
                 return true;
             case (byte)'R':
                 {
-                    var m = TryMatchKeyword(ref reader, "R"u8);
-                    if (m == KeywordMatch.Matched)
+                    if (reader.Remaining < 2 && !isCompleted)
+                    {
+                        return false;
+                    }
+                    reader.Advance(1);
+                    if (!reader.TryPeek(out byte nextR) || CommonUtil.IsDelimiterOrWhiteSpace(nextR))
                     {
                         type = PdfTokenType.IndirectRef;
                         return true;
                     }
-                    if (m == KeywordMatch.NeedMoreData) { return false; }
+                    reader.Rewind(1);
                     break;
                 }
             case (byte)'>':
@@ -225,7 +240,7 @@ internal static class PdfSequenceLexer
                 return true;
             case (byte)'s':
                 {
-                    var ms = TryMatchKeyword(ref reader, IndirectSequences.stream, boundary: BoundaryKind.StreamBoundary);
+                    var ms = TryMatchKeyword(ref reader, IndirectSequences.stream, isCompleted, boundary: BoundaryKind.StreamBoundary);
                     if (ms == KeywordMatch.Matched)
                     {
                         type = PdfTokenType.StartStream;
@@ -269,7 +284,7 @@ internal static class PdfSequenceLexer
                         return true;
                     }
 
-                    var mx = TryMatchKeyword(ref reader, IndirectSequences.strartxref);
+                    var mx = TryMatchKeyword(ref reader, IndirectSequences.strartxref, isCompleted);
                     if (mx == KeywordMatch.Matched)
                     {
                         type = PdfTokenType.StartXref;
@@ -280,14 +295,14 @@ internal static class PdfSequenceLexer
                 }
             case (byte)'e':
                 {
-                    var m1 = TryMatchKeyword(ref reader, IndirectSequences.endobj, allowExactAtIncompleteEnd: true, boundary: BoundaryKind.EndOfToken);
+                    var m1 = TryMatchKeyword(ref reader, IndirectSequences.endobj, isCompleted, allowExactAtIncompleteEnd: true, boundary: BoundaryKind.EndOfToken);
                     if (m1 == KeywordMatch.Matched)
                     {
                         type = PdfTokenType.EndObj;
                         return true;
                     }
 
-                    var m2 = TryMatchKeyword(ref reader, IndirectSequences.endstream);
+                    var m2 = TryMatchKeyword(ref reader, IndirectSequences.endstream, isCompleted);
                     if (m2 == KeywordMatch.Matched)
                     {
                         type = PdfTokenType.EndStream;
@@ -298,7 +313,7 @@ internal static class PdfSequenceLexer
                 }
             case (byte)'x':
                 {
-                    var m = TryMatchKeyword(ref reader, XRefParser.xref);
+                    var m = TryMatchKeyword(ref reader, XRefParser.xref, isCompleted);
                     if (m == KeywordMatch.Matched)
                     {
                         type = PdfTokenType.Xref;
@@ -309,7 +324,7 @@ internal static class PdfSequenceLexer
                 }
             case (byte)'o':
                 {
-                    var m = TryMatchKeyword(ref reader, IndirectSequences.obj, boundary: BoundaryKind.EndOfToken);
+                    var m = TryMatchKeyword(ref reader, IndirectSequences.obj, isCompleted, boundary: BoundaryKind.EndOfToken);
                     if (m == KeywordMatch.Matched)
                     {
                         type = PdfTokenType.StartObj;
@@ -328,7 +343,7 @@ internal static class PdfSequenceLexer
         type = PdfTokenType.Unknown;
         return true;
 
-        KeywordMatch TryMatchKeyword(ref SequenceReader<byte> rdr, ReadOnlySpan<byte> kw, bool allowExactAtIncompleteEnd = false, BoundaryKind boundary = BoundaryKind.DelimiterOrWs)
+        static KeywordMatch TryMatchKeyword(ref SequenceReader<byte> rdr, ReadOnlySpan<byte> kw, bool isCompleted, bool allowExactAtIncompleteEnd = false, BoundaryKind boundary = BoundaryKind.DelimiterOrWs)
         {
             long minNeeded = (isCompleted || allowExactAtIncompleteEnd) ? kw.Length : kw.Length + 1;
             if (rdr.Remaining < minNeeded)
@@ -343,21 +358,14 @@ internal static class PdfSequenceLexer
                 }
                 return isCompleted ? KeywordMatch.NoMatch : KeywordMatch.NeedMoreData;
             }
-            if (!rdr.IsNext(kw, false))
+            if (!rdr.IsNext(kw, advancePast: true))
             {
                 return KeywordMatch.NoMatch;
             }
-            if (rdr.Remaining == kw.Length)
+            if (!rdr.TryPeek(out byte next))
             {
-                rdr.Advance(kw.Length);
                 return KeywordMatch.Matched;
             }
-            Span<byte> probe = stackalloc byte[kw.Length + 1];
-            if (!rdr.TryCopyTo(probe))
-            {
-                return KeywordMatch.NeedMoreData;
-            }
-            byte next = probe[kw.Length];
             bool ok = boundary switch
             {
                 BoundaryKind.EndOfToken => CommonUtil.IsEndOfToken(next),
@@ -366,9 +374,9 @@ internal static class PdfSequenceLexer
             };
             if (!ok)
             {
+                rdr.Rewind(kw.Length);
                 return KeywordMatch.NoMatch;
             }
-            rdr.Advance(kw.Length);
             return KeywordMatch.Matched;
         }
     }

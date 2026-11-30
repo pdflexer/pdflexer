@@ -26,13 +26,7 @@ public ref struct ImageScanner
             || Scanner.CurrentOperator == PdfOperatorType.EI
             || Scanner.CurrentOperator == PdfOperatorType.Do)
         {
-            return GraphicsState.CTM.GetTransformedBoundingBox(new PdfRect<double>
-            {
-                LLx = 0,
-                LLy = 0,
-                URx = 1,
-                URy = 1
-            });
+            return GraphicsState.CTM.GetTransformedBoundingBox(0.0, 0.0, 1.0, 1.0);
         }
         return new PdfRect<double> { LLx = 0, LLy = 0, URx = 0, URy = 0 };
     }

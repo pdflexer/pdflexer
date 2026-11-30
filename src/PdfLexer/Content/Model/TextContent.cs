@@ -129,36 +129,69 @@ public class TextContent<T> : IContentGroup<T> where T : struct, IFloatingPoint<
 
     public PdfRect<T> GetBoundingBox()
     {
+        if (Segments.Count == 0)
+        {
+            return new PdfRect<T> { LLx = T.Zero, LLy = T.Zero, URx = T.Zero, URy = T.Zero };
+        }
+
         bool triggered = false;
         T xmin = default;
         T xmax = default;
         T ymin = default;
         T ymax = default;
 
-        foreach (var rect in GetGlyphBoundingBoxes())
+        var gfx = GraphicsState with { Text = new TxtState<T> { TextLineMatrix = LineMatrix, TextMatrix = LineMatrix } };
+        foreach (var seg in Segments)
         {
-            if (triggered)
+            gfx = seg.GraphicsState with { Text = gfx.Text };
+            if (seg.NewLine)
             {
-                xmin = T.Min(xmin, rect.LLx);
-                ymin = T.Min(ymin, rect.LLy);
-                xmax = T.Max(xmax, rect.URx);
-                ymax = T.Max(ymax, rect.URy);
-            } else
-            {
-                xmin = rect.LLx;
-                ymin = rect.LLy;
-                xmax = rect.URx;
-                ymax = rect.URy;
+                T_Star_Op<T>.Value.Apply(ref gfx);
             }
-            
-            triggered = true;
+            else
+            {
+                gfx.UpdateTRM();
+            }
+            GlyphOrShift<T> prev = default;
+            foreach (var glyph in seg.Glyphs)
+            {
+                if (prev.Glyph != null)
+                {
+                    gfx.ApplyCharShift(prev);
+                }
+                else if (prev.Shift != T.Zero)
+                {
+                    gfx.ApplyTj(prev.Shift);
+                }
+                prev = glyph;
+                if (glyph.Glyph != null)
+                {
+                    gfx.GetGlyphBoundingBox(glyph.Glyph, out var gx1, out var gy1, out var gx2, out var gy2);
+                    if (triggered)
+                    {
+                        xmin = T.Min(xmin, gx1);
+                        ymin = T.Min(ymin, gy1);
+                        xmax = T.Max(xmax, gx2);
+                        ymax = T.Max(ymax, gy2);
+                    }
+                    else
+                    {
+                        xmin = gx1;
+                        ymin = gy1;
+                        xmax = gx2;
+                        ymax = gy2;
+                        triggered = true;
+                    }
+                }
+            }
+            if (prev.Glyph != null) { gfx.ApplyCharShift(prev); }
+            else if (prev.Shift != T.Zero) { gfx.ApplyTj(prev.Shift); }
         }
         if (!triggered)
         {
             return new PdfRect<T> { LLx = T.Zero, LLy = T.Zero, URx = T.Zero, URy = T.Zero };
         }
         return new PdfRect<T> { LLx = xmin, LLy = ymin, URx = xmax, URy = ymax };
-        // return GraphicsState.CTM.GetTransformedBoundingBox(new PdfRect<T> { LLx = xmin, LLy = ymin, URx = xmax, URy = ymax });
     }
 
     public IEnumerable<PdfRect<T>> GetGlyphBoundingBoxes()

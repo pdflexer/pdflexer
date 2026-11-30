@@ -148,7 +148,7 @@ public ref struct ContentStreamScanner
         for (; Position < Items.Length; Position++)
         {
             CurrentInfo = Items[Position];
-            if (CurrentInfo.Type >= 0 && CurrentInfo.Type < 30)
+            if ((uint)CurrentInfo.Type < 30u)
             {
                 continue;
             }
@@ -418,81 +418,85 @@ public ref struct ContentStreamScanner
         var currentArr = ArrayPool<byte>.Shared.Rent(est);
         try
         {
-            var max = currentArr.Length / Size;
-            var items = MemoryMarshal.Cast<byte, ContentItem>(currentArr);
-            items = items.Slice(0, max);
-            int i = 0;
-
-            int position = 0;
-            int length = 0;
-            var count = 0;
-            var lastOp = -1;
-            while ((position = PdfSpanLexer.TryReadNextToken(data, out var current, position, out length)) != -1)
-            {
-                if (max <= i + 3) // 3 in case image
-                {
-                    items = ExpandCapacity(currentArr, out var nextArr);
-                    currentArr = nextArr;
-                }
-                if (current == PdfTokenType.Unknown)
-                {
-                    // operator
-                    var type = PdfOperator.GetType(data, position, length);
-                    if (type == PdfOperatorType.BI)
-                    {
-                        // special handling for image
-                        position = AddTwoImageItems(ctx, data, position, items.Slice(i));
-                        i += 3; // two op / one operator
-                        if (position == -1)
-                        {
-                            arr = currentArr;
-                            return items.Slice(0, i);
-                        }
-                        count += 2; // adjust for two for BI
-                    }
-                    else
-                    {
-                        items[i++] = new ContentItem
-                        {
-                            StartAt = position,
-                            Length = count - lastOp - 1,
-                            Type = (int)type,
-                        };
-                    }
-                    lastOp = count;
-                }
-                else
-                {
-                    // operands
-                    items[i++] = new ContentItem
-                    {
-                        StartAt = position,
-                        Length = length,
-                        Type = (int)current,
-                    };
-                }
-                count++;
-                position += length;
-            }
-
+            int count = FillListLoop(ctx, data, ref currentArr);
             arr = currentArr;
-            return items.Slice(0, i);
-
-            Span<ContentItem> ExpandCapacity(byte[] oldArr, out byte[] na)
-            {
-                var next = oldArr.Length * 2;
-                na = ArrayPool<byte>.Shared.Rent(next);
-                oldArr.CopyTo(na, 0);
-                ArrayPool<byte>.Shared.Return(oldArr);
-                max = na.Length / Size;
-                return MemoryMarshal.Cast<byte, ContentItem>(na);
-            }
+            return MemoryMarshal.Cast<byte, ContentItem>(currentArr).Slice(0, count);
         }
         catch
         {
             ArrayPool<byte>.Shared.Return(currentArr);
             arr = Array.Empty<byte>();
             throw;
+        }
+    }
+
+    private static int FillListLoop(ParsingContext ctx, ReadOnlySpan<byte> data, ref byte[] currentArr)
+    {
+        var max = currentArr.Length / Size;
+        var items = MemoryMarshal.Cast<byte, ContentItem>(currentArr).Slice(0, max);
+        int i = 0;
+
+        int position = 0;
+        int length = 0;
+        var count = 0;
+        var lastOp = -1;
+        while ((position = PdfSpanLexer.TryReadNextToken(data, out var current, position, out length)) != -1)
+        {
+            if (max <= i + 3) // 3 in case image
+            {
+                currentArr = ExpandCapacity(currentArr, out max);
+                items = MemoryMarshal.Cast<byte, ContentItem>(currentArr).Slice(0, max);
+            }
+            if (current == PdfTokenType.Unknown)
+            {
+                // operator
+                var type = PdfOperator.GetType(data, position, length);
+                if (type == PdfOperatorType.BI)
+                {
+                    // special handling for image
+                    position = AddTwoImageItems(ctx, data, position, items.Slice(i));
+                    i += 3; // two op / one operator
+                    if (position == -1)
+                    {
+                        return i;
+                    }
+                    count += 2; // adjust for two for BI
+                }
+                else
+                {
+                    items[i++] = new ContentItem
+                    {
+                        StartAt = position,
+                        Length = count - lastOp - 1,
+                        Type = (int)type,
+                    };
+                }
+                lastOp = count;
+            }
+            else
+            {
+                // operands
+                items[i++] = new ContentItem
+                {
+                    StartAt = position,
+                    Length = length,
+                    Type = (int)current,
+                };
+            }
+            count++;
+            position += length;
+        }
+
+        return i;
+
+        static byte[] ExpandCapacity(byte[] arr, out int maxCount)
+        {
+            var next = arr.Length * 2;
+            var na = ArrayPool<byte>.Shared.Rent(next);
+            arr.CopyTo(na, 0);
+            ArrayPool<byte>.Shared.Return(arr);
+            maxCount = na.Length / Size;
+            return na;
         }
     }
 
