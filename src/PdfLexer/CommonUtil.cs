@@ -3,11 +3,6 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using PdfLexer.DOM;
 
-#if NET6_0_OR_GREATER
-using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.X86;
-#endif
-
 namespace PdfLexer;
 
 internal static class CommonUtil
@@ -78,21 +73,14 @@ internal static class CommonUtil
         return true;
     }
 
-    public static bool IsWhiteSpace(byte b)
-    {
-        return b == 0x00
-               || b == 0x09
-               || b == 0x0A
-               || b == 0x0C
-               || b == 0x0D
-               || b == 0x20;
-    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsWhiteSpace(byte b) => (CharClass[b] & 1) != 0;
 
     public static bool IsNonBinary(byte b)
     {
         return (b < 123 && b > 31)
                || b == 0x00
-               || b == 0x00
+               || b == 0x09
                || b == 0x0A
                || b == 0x0C
                || b == 0x0D
@@ -584,25 +572,70 @@ internal static class CommonUtil
     }
 
 
+    internal static byte[] TokenTerms = new byte[] { 0x00, 0x09, 0x0A, 0x0C, 0x0D, 0x20,
+        (byte)'(', (byte)')', (byte)'<', (byte)'>', (byte)'[', (byte)']', (byte)'{', (byte)'}', (byte)'/', (byte)'%',
+         (byte)'+', (byte)'-', (byte)'.' };
+
+    internal static byte[] TokenTermsAll = new byte[] { 0x00, 0x09, 0x0A, 0x0C, 0x0D, 0x20,
+        (byte)'(', (byte)')', (byte)'<', (byte)'>', (byte)'[', (byte)']', (byte)'{', (byte)'}', (byte)'/', (byte)'%',
+         (byte)'+', (byte)'-', (byte)'.', 48, 49, 50, 51, 52, 53, 54, 55, 56, 57 };
+
+    private static readonly byte[] CharClass = CreateCharClassTable();
+    internal static readonly SearchValues<byte> WhiteSpaceValues = SearchValues.Create(WhiteSpaces);
+    internal static readonly SearchValues<byte> DelimiterOrWhiteSpaceValues = SearchValues.Create(Terminators);
+    internal static readonly SearchValues<byte> TokenEndValues = SearchValues.Create(TokenTermsAll);
+
+    private static byte[] CreateCharClassTable()
+    {
+        var table = new byte[256];
+        // Bit 0 (1): PDF whitespace
+        table[0x00] = 1;
+        table[0x09] = 1;
+        table[0x0A] = 1;
+        table[0x0C] = 1;
+        table[0x0D] = 1;
+        table[0x20] = 1;
+        // Bit 1 (2): PDF delimiter
+        table[(byte)'('] = 2;
+        table[(byte)')'] = 2;
+        table[(byte)'<'] = 2;
+        table[(byte)'>'] = 2;
+        table[(byte)'['] = 2;
+        table[(byte)']'] = 2;
+        table[(byte)'{'] = 2;
+        table[(byte)'}'] = 2;
+        table[(byte)'/'] = 2;
+        table[(byte)'%'] = 2;
+        // Bit 2 (4): number start / operator token terminator
+        table[(byte)'+'] = 4;
+        table[(byte)'-'] = 4;
+        table[(byte)'.'] = 4;
+        for (byte c = (byte)'0'; c <= (byte)'9'; c++)
+        {
+            table[c] = 4;
+        }
+        return table;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void SkipWhiteSpace(ReadOnlySpan<byte> bytes, ref int i)
     {
-        ReadOnlySpan<byte> local = bytes;
-        for (; i < local.Length; i++)
+        if (i >= bytes.Length || (CharClass[bytes[i]] & 1) == 0)
         {
-            byte b = local[i];
-            if (b == 0x00 ||
-                b == 0x09 ||
-                b == 0x0A ||
-                b == 0x0C ||
-                b == 0x0D ||
-                b == 0x20)
-            {
-                continue;
-            }
-
             return;
         }
+        i++;
+        if (i >= bytes.Length || (CharClass[bytes[i]] & 1) == 0)
+        {
+            return;
+        }
+        i++;
+        if (i >= bytes.Length)
+        {
+            return;
+        }
+        int next = bytes.Slice(i).IndexOfAnyExcept(WhiteSpaceValues);
+        i = next < 0 ? bytes.Length : i + next;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -620,17 +653,6 @@ internal static class CommonUtil
             return;
         }
     }
-
-    internal static byte[] TokenTerms = new byte[] { 0x00, 0x09, 0x0A, 0x0C, 0x0D, 0x20,
-        (byte)'(', (byte)')', (byte)'<', (byte)'>', (byte)'[', (byte)']', (byte)'{', (byte)'}', (byte)'/', (byte)'%',
-         (byte)'+', (byte)'-', (byte)'.' };
-
-    internal static byte[] TokenTermsAll = new byte[] { 0x00, 0x09, 0x0A, 0x0C, 0x0D, 0x20,
-        (byte)'(', (byte)')', (byte)'<', (byte)'>', (byte)'[', (byte)']', (byte)'{', (byte)'}', (byte)'/', (byte)'%',
-         (byte)'+', (byte)'-', (byte)'.', 48, 49, 50, 51, 52, 53, 54, 55, 56, 57 };
-
-
-
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void ScanTokenEnd3(ReadOnlySpan<byte> bytes, ref int pos)
@@ -668,102 +690,44 @@ internal static class CommonUtil
         }
     }
 
-    private static byte[] TokenTerms256 = new byte[32] { 0x00, 0x09, 0x0A, 0x0C, 0x0D, 0x20,
-        (byte)'(', (byte)')', (byte)'<', (byte)'>', (byte)'[', (byte)']', (byte)'{', (byte)'}', (byte)'/', (byte)'%',
-         (byte)'+', (byte)'-', (byte)'.', 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 57, 57, 57 };
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static unsafe void ScanTokenEnd(ReadOnlySpan<byte> bytes, ref int pos)
+    internal static void ScanTokenEnd(ReadOnlySpan<byte> bytes, ref int pos)
     {
-        ReadOnlySpan<byte> local = bytes;
-
-#if NET6_0_OR_GREATER
-        if (Avx2.IsSupported)
+        for (int n = 0; n < 4; n++)
         {
-            fixed (byte* p = TokenTerms256)
-            {
-                Vector256<byte> termarray = Avx2.LoadVector256(p);
-
-                for (; pos < local.Length; pos++)
-                {
-                    var b = local[pos];
-                    var searcharray = Vector256.Create(b);
-                    var equals = Avx2.CompareEqual(termarray, searcharray);
-                    if (Avx2.MoveMask(equals) != 0)
-                    {
-                        return;
-                    }
-                }
-            }
-        }
-#endif
-
-        for (; pos < local.Length; pos++)
-        {
-            // ugly but benched better than Span IndexOf / IndexOfAny alternatives
-            // TODO rebench with extra number chars
-            var b = local[pos];
-            
-            if (
-                b == 0x00 || b == 0x09 || b == 0x0A || b == 0x0C || b == 0x0D || b == 0x20
-                || b == (byte)'(' || b == (byte)')' || b == (byte)'<' || b == (byte)'>'
-                || b == (byte)'[' || b == (byte)']' || b == (byte)'{' || b == (byte)'}'
-                || b == (byte)'/' || b == (byte)'%'
-                || (b > 47 && b < 58) // number start
-                || b == (byte)'+' || b == (byte)'-' || b == (byte)'.'
-                )
+            if (pos >= bytes.Length || (CharClass[bytes[pos]] & 7) != 0)
             {
                 return;
             }
+            pos++;
         }
-    }
 
-
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static bool IsDelimiterOrWhiteSpace(byte b)
-    {
-        return b == 0x00 || b == 0x09 || b == 0x0A || b == 0x0C || b == 0x0D || b == 0x20
-            || b == (byte)'(' || b == (byte)')' || b == (byte)'<' || b == (byte)'>'
-            || b == (byte)'[' || b == (byte)']' || b == (byte)'{' || b == (byte)'}'
-            || b == (byte)'/' || b == (byte)'%';
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static bool IsEndOfToken(byte b)
-    {
-        // ugly but benched better than Span IndexOf / IndexOfAny alternatives
-        // TODO rebench with extra number chars
-        if (
-            b == 0x00 || b == 0x09 || b == 0x0A || b == 0x0C || b == 0x0D || b == 0x20
-            || b == (byte)'(' || b == (byte)')' || b == (byte)'<' || b == (byte)'>'
-            || b == (byte)'[' || b == (byte)']' || b == (byte)'{' || b == (byte)'}'
-            || b == (byte)'/' || b == (byte)'%'
-            || (b > 47 && b < 58) // number start
-            || b == (byte)'+' || b == (byte)'-' || b == (byte)'.')
+        if (pos >= bytes.Length)
         {
-            return true;
+            return;
         }
-        return false;
+
+        int idx = bytes.Slice(pos).IndexOfAny(TokenEndValues);
+        pos = idx < 0 ? bytes.Length : pos + idx;
     }
+
+
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool IsDelimiterOrWhiteSpace(byte b) => (CharClass[b] & 3) != 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool IsEndOfToken(byte b) => (CharClass[b] & 7) != 0;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int SkipWhiteSpaces(ReadOnlySpan<byte> bytes, int location)
     {
-        ReadOnlySpan<byte> localBuffer = bytes;
-        for (var i = location; i < bytes.Length; i++)
+        if (location >= bytes.Length)
         {
-            byte val = localBuffer[i];
-            if (val != 0x00 &&
-                val != 0x09 &&
-                val != 0x0A &&
-                val != 0x0C &&
-                val != 0x0D &&
-                val != 0x20)
-            {
-                return i;
-            }
+            return -1;
         }
-        return -1;
+        SkipWhiteSpace(bytes, ref location);
+        return location < bytes.Length ? location : -1;
     }
 
     public static PdfObjectType GetEnumType<T>() where T : IPdfObject

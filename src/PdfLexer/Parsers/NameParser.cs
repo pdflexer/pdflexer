@@ -99,18 +99,12 @@ internal class NameParser : Parser<PdfName>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void SkipName(ReadOnlySpan<byte> bytes, ref int i)
     {
-        ReadOnlySpan<byte> local = bytes;
-        ReadOnlySpan<byte> terms = NameTerminators;
-        for (; i < local.Length; i++)
+        if (i >= bytes.Length)
         {
-            byte b = local[i];
-            if (terms.IndexOf(b) == -1)
-            {
-                continue;
-            }
-
             return;
         }
+        int idx = bytes.Slice(i).IndexOfAny(CommonUtil.DelimiterOrWhiteSpaceValues);
+        i = idx < 0 ? bytes.Length : i + idx;
     }
 
 }

@@ -86,7 +86,7 @@ public ref struct ContentStreamScanner
 
     public int LastOpPosition;
 
-    private List<OperandInfo> Operands;
+    private List<OperandInfo>? Operands;
     internal static int Size { get; } = Marshal.SizeOf<ContentItem>();
 
 
@@ -106,7 +106,7 @@ public ref struct ContentStreamScanner
         }
         CurrentOperator = PdfOperatorType.Unknown;
         CurrentInfo = default;
-        Operands = new List<OperandInfo>(6);
+        Operands = null;
         Ctx = ctx;
         Position = -1;
         LastOpPosition = -1;
@@ -120,7 +120,7 @@ public ref struct ContentStreamScanner
         Items = lexInfo.GetItems();
         CurrentOperator = PdfOperatorType.Unknown;
         CurrentInfo = default;
-        Operands = new List<OperandInfo>(6);
+        Operands = null;
         Ctx = ctx;
         LastOpPosition = -1;
         Position = -1;
@@ -252,23 +252,24 @@ public ref struct ContentStreamScanner
 
     internal List<OperandInfo> GetOperands()
     {
-        Operands.Clear();
+        var list = Operands ??= new List<OperandInfo>(6);
+        list.Clear();
         if (Position < 0 || Position >= Items.Length)
         {
-            return Operands;
+            return list;
         }
         var first = Math.Max(0, Position - CurrentInfo.Length);
         for (var i = first; i < Position; i++)
         {
             var op = Items[i];
-            Operands.Add(new OperandInfo
+            list.Add(new OperandInfo
             {
                 StartAt = op.StartAt,
                 Length = op.Length,
                 Type = (PdfTokenType)op.Type
             });
         }
-        return Operands;
+        return list;
     }
 
     public bool TryGetCurrentOperation<T>([NotNullWhen(true)] out IPdfOperation<T>? op) where T : struct, IFloatingPoint<T>
@@ -301,7 +302,7 @@ public ref struct ContentStreamScanner
 
         try
         {
-            op = parser(Ctx, Data, Operands);
+            op = parser(Ctx, Data, ops);
             if (op == null)
             {
                 op = GetUnknown(CurrentInfo, Data, GetDataForCurrent());

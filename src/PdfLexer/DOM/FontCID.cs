@@ -119,6 +119,22 @@ public class FontCID : IPdfFont
 
     public Dictionary<uint, uint>? ReadCIDToGid()
     {
+        var arr = ReadCIDToGidArray();
+        if (arr == null)
+        {
+            return null;
+        }
+
+        var lu = new Dictionary<uint, uint>(arr.Length);
+        for (var i = 0; i < arr.Length; i++)
+        {
+            lu[(uint)i] = arr[i];
+        }
+        return lu;
+    }
+
+    internal ushort[]? ReadCIDToGidArray()
+    {
         var obj = CIDToGIDMap;
         if (obj == null)
         {
@@ -127,25 +143,24 @@ public class FontCID : IPdfFont
         if (obj.Type == PdfObjectType.NameObj)
         {
             return null;
-        } else if (obj.Type != PdfObjectType.StreamObj)
+        }
+        else if (obj.Type != PdfObjectType.StreamObj)
         {
             return null;
         }
 
         var str = obj.GetAs<PdfStream>();
-        var lu = new Dictionary<uint, uint>();
         using var buffer = str.Contents.GetDecodedBuffer();
         var data = buffer.GetData();
         var cids = data.Length / 2;
-        for (var i=0;i<cids;i++)
+        var lu = new ushort[cids];
+        for (var i = 0; i < cids; i++)
         {
             var b0 = data[2 * i];
             var b2 = data[2 * i + 1];
-            var gid = b0 << 8 | b2;
-            lu[(uint)i] = (uint)gid;
+            lu[i] = (ushort)(b0 << 8 | b2);
         }
         return lu;
-
     }
     private static IEnumerable<(uint cid, float width)> ReadWidths(PdfArray? array)
     {

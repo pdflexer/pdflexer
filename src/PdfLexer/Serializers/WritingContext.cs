@@ -1,5 +1,6 @@
 ﻿using PdfLexer.Parsers;
 using PdfLexer.Parsers.Structure;
+using System.Buffers;
 using System.Buffers.Text;
 using System.Diagnostics;
 using System.Globalization;
@@ -9,15 +10,23 @@ namespace PdfLexer.Serializers;
 
 public class WritingContext
 {
-    private static byte[] zeros = new byte[] { (byte)'0', (byte)'0', (byte)'0', (byte)'0', (byte)'0', (byte)'0', (byte)'0', (byte)'0', (byte)'0', (byte)'0' };
-    private static byte[] gen0end = new byte[] { (byte)'0', (byte)'0', (byte)'0', (byte)'0', (byte)'0', (byte)' ', (byte)'n', (byte)' ', (byte)'\n' };
-    private static byte[] refEnd = new byte[] { (byte)' ', (byte)'n', (byte)' ', (byte)'\n' };
-    private static byte[] gen1end = new byte[] { (byte)'0', (byte)'0', (byte)'0', (byte)'0', (byte)'1', (byte)' ', (byte)'f', (byte)' ', (byte)'\n' };
+    private const int DenseWrittenCap = 1_048_576;
     private static byte[] oef = new byte[] { (byte)'%', (byte)'%', (byte)'E', (byte)'O', (byte)'F', (byte)'\n' };
     private static byte[] obj0 = Encoding.ASCII.GetBytes("0000000000 65535 f \n");
 
+    private struct WrittenObjEntry
+    {
+        public long OS;
+        public XRef Ref;
+    }
+
     // objects that have been written
-    internal Dictionary<int, (long OS, XRef Ref)> writtenObjs = new Dictionary<int, (long OS, XRef Ref)>();
+    private WrittenObjEntry[] _writtenDense = new WrittenObjEntry[32];
+    private Dictionary<int, (long OS, XRef Ref)>? _writtenSparse;
+    private int _maxObjNum;
+
+    private readonly Action<Stream, PdfIndirectRef> _serializeRef;
+    private readonly Action<Stream, PdfIndirectRef> _writeRefAsIs;
 
     internal int NewDocId = PdfDocument.GetNextId();
     internal Stream Stream { get; }
@@ -29,12 +38,75 @@ public class WritingContext
         Stream = stream;
         Serializers = new Serializers();
         Tracker ??= new RefTracker(NewDocId, 1);
+        _serializeRef = SerializeRef;
+        _writeRefAsIs = Serializers.WriteRefAsIs;
     }
 
     internal WritingContext(Stream stream, int nextId, int docId) : this(stream)
     {
         Tracker = new RefTracker(docId, nextId);
         NewDocId = docId;
+    }
+
+    private bool IsWritten(int objNum)
+    {
+        if ((uint)objNum < (uint)_writtenDense.Length)
+        {
+            return _writtenDense[objNum].Ref.ObjectNumber != 0;
+        }
+        return _writtenSparse != null && _writtenSparse.ContainsKey(objNum);
+    }
+
+    private bool TryGetWritten(int objNum, out long os, out XRef xref)
+    {
+        if ((uint)objNum < (uint)_writtenDense.Length)
+        {
+            ref readonly var e = ref _writtenDense[objNum];
+            if (e.Ref.ObjectNumber != 0)
+            {
+                os = e.OS;
+                xref = e.Ref;
+                return true;
+            }
+            os = 0;
+            xref = default!;
+            return false;
+        }
+        if (_writtenSparse != null && _writtenSparse.TryGetValue(objNum, out var pair))
+        {
+            os = pair.OS;
+            xref = pair.Ref;
+            return true;
+        }
+        os = 0;
+        xref = default!;
+        return false;
+    }
+
+    private void SetWritten(int objNum, long os, XRef xref)
+    {
+        Debug.Assert(xref.ObjectNumber != 0);
+        if (objNum > _maxObjNum)
+        {
+            _maxObjNum = objNum;
+        }
+        if ((uint)objNum < (uint)DenseWrittenCap)
+        {
+            if (objNum >= _writtenDense.Length)
+            {
+                int newLen = _writtenDense.Length;
+                while (newLen <= objNum)
+                {
+                    newLen = newLen >= DenseWrittenCap / 2 ? DenseWrittenCap : newLen * 2;
+                }
+                Array.Resize(ref _writtenDense, newLen);
+            }
+            _writtenDense[objNum] = new WrittenObjEntry { OS = os, Ref = xref };
+        }
+        else
+        {
+            (_writtenSparse ??= new Dictionary<int, (long, XRef)>())[objNum] = (os, xref);
+        }
     }
 
     public void Initialize(decimal version)
@@ -51,11 +123,9 @@ public class WritingContext
 
     internal void AddSavedObject(IPdfObject obj, PdfIndirectRef xref) => Tracker.AddSavedObject(obj, xref);
 
-    private byte[] miniBuff = new byte[20];
     public void Complete(PdfDictionary trailer)
     {
         completing = true;
-        // TODO offset tracking is not very efficient, need to look into fixing.
 
         // localize
         reused.Clear();
@@ -63,63 +133,70 @@ public class WritingContext
 
         WriteDeferred();
 
-        var mos = writtenObjs.Keys.Max();
+        var mos = _maxObjNum;
 
-        Span<byte> z = zeros;
-        Span<byte> buff = miniBuff;
+        Span<byte> headerBuf = stackalloc byte[64];
         var os = Stream.Position;
-        Stream.Write(XRefParser.xref);
-        Stream.WriteByte((byte)'\n');
-        Stream.WriteByte((byte)'0');
-        Stream.WriteByte((byte)' ');
-        if (!Utf8Formatter.TryFormat(mos + 1, buff, out var count))
+        "xref\n0 "u8.CopyTo(headerBuf);
+        if (!Utf8Formatter.TryFormat(mos + 1, headerBuf.Slice(7), out var count))
         {
             throw new ApplicationException("TODO");
         }
-        Stream.Write(buff.Slice(0, count));
-        Stream.WriteByte((byte)'\n');
-        Stream.Write(obj0);
+        int hpos = 7 + count;
+        headerBuf[hpos++] = (byte)'\n';
+        obj0.CopyTo(headerBuf.Slice(hpos));
+        Stream.Write(headerBuf.Slice(0, hpos + obj0.Length));
 
+        Span<byte> xrefBuf = stackalloc byte[1280]; // 64 * 20 bytes
+        int buffered = 0;
+        var d10 = new StandardFormat('D', 10);
+        var d5 = new StandardFormat('D', 5);
 
         for (var i = 1; i < mos + 1; i++)
         {
-            if (!writtenObjs.TryGetValue(i, out var written))
+            var entry = xrefBuf.Slice(buffered, 20);
+            if (!TryGetWritten(i, out var writtenOs, out var writtenRef))
             {
-                Stream.Write(z);
-                Stream.WriteByte((byte)' ');
-                Stream.Write(gen1end);
-                continue;
+                "0000000000 00001 f \n"u8.CopyTo(entry);
             }
-
-            if (!Utf8Formatter.TryFormat(written.OS, buff, out count))
+            else
             {
-                throw new ApplicationException("TODO");
+                if (!Utf8Formatter.TryFormat(writtenOs, entry, out int c10, d10) || c10 != 10)
+                {
+                    throw new ApplicationException("TODO");
+                }
+                entry[10] = (byte)' ';
+                if (!Utf8Formatter.TryFormat(writtenRef.Generation, entry.Slice(11), out int c5, d5) || c5 != 5)
+                {
+                    throw new ApplicationException("TODO");
+                }
+                " n \n"u8.CopyTo(entry.Slice(16));
             }
-            Stream.Write(z.Slice(0, 10 - count));
-            Stream.Write(buff.Slice(0, count));
-            Stream.WriteByte((byte)' ');
-            if (!Utf8Formatter.TryFormat(written.Ref.Generation, buff, out count))
+            buffered += 20;
+            if (buffered == xrefBuf.Length)
             {
-                throw new ApplicationException("TODO");
+                Stream.Write(xrefBuf);
+                buffered = 0;
             }
-            Stream.Write(z.Slice(0, 5 - count));
-            Stream.Write(buff.Slice(0, count));
-            Stream.Write(refEnd);
         }
-        Stream.Write(XRefParser.Trailer);
-        Stream.WriteByte((byte)'\n');
+        if (buffered > 0)
+        {
+            Stream.Write(xrefBuf.Slice(0, buffered));
+        }
+
+        Stream.Write("trailer\n"u8);
         trailer["Size"] = new PdfIntNumber(mos + 1);
-        Serializers.DictionarySerializer.WriteToStream(trailer, Stream, SerializeRef);
-        Stream.WriteByte((byte)'\n');
-        Stream.Write(XRefParser.startxref);
-        Stream.WriteByte((byte)'\n');
-        if (!Utf8Formatter.TryFormat(os, buff, out count))
+        Serializers.DictionarySerializer.WriteToStream(trailer, Stream, _serializeRef);
+        Span<byte> tailBuf = stackalloc byte[64];
+        "\nstartxref\n"u8.CopyTo(tailBuf);
+        if (!Utf8Formatter.TryFormat(os, tailBuf.Slice(11), out count))
         {
             throw new ApplicationException("TODO");
         }
-        Stream.Write(buff.Slice(0, count));
-        Stream.WriteByte((byte)'\n');
-        Stream.Write(oef);
+        int tpos = 11 + count;
+        tailBuf[tpos++] = (byte)'\n';
+        oef.CopyTo(tailBuf.Slice(tpos));
+        Stream.Write(tailBuf.Slice(0, tpos + oef.Length));
         Tracker.Reset();
     }
 
@@ -130,16 +207,9 @@ public class WritingContext
     }
     internal void SerializeObject(IPdfObject obj, bool writeAnyIr = false)
     {
-        Func<PdfIndirectRef, PdfIndirectRef> resolver = Resolve;
-        if (writeAnyIr)
-        {
-            resolver = ResolveAsIs;
-        }
-
-        Serializers.SerializeObject(Stream, obj, resolver);
+        Serializers.SerializeObject(Stream, obj, writeAnyIr ? _writeRefAsIs : _serializeRef);
     }
 
-    private PdfIndirectRef ResolveAsIs(PdfIndirectRef ir) => ir;
     private PdfIndirectRef Resolve(PdfIndirectRef ir)
     {
         if (!Tracker.TryGetLocalRef(ir, out var result, false))
@@ -164,7 +234,7 @@ public class WritingContext
     internal void WriteExistingData(ParsingContext ctx, XRefEntry entry)
     {
         Debug.Assert(entry.Reference.ObjectNumber != 0);
-        writtenObjs[entry.Reference.ObjectNumber] = (Stream.Position, entry.Reference);
+        SetWritten(entry.Reference.ObjectNumber, Stream.Position, entry.Reference);
         WriteObjStart(entry.Reference);
         entry.CopyUnwrappedData(ctx, this);
         WriteObjEnd();
@@ -201,15 +271,15 @@ public class WritingContext
         {
             var local = Localize(ir);
 
-            if (writtenObjs.TryGetValue(local.Reference.ObjectNumber, out var info))
+            if (TryGetWritten(local.Reference.ObjectNumber, out _, out var infoRef))
             {
-                if (info.Ref.Generation == local.Reference.Generation)
+                if (infoRef.Generation == local.Reference.Generation)
                 {
                     return local;
                 }
-                else if (info.Ref.Generation > local.Reference.Generation)
+                else if (infoRef.Generation > local.Reference.Generation)
                 {
-                    local.Reference = info.Ref;
+                    local.Reference = infoRef;
                     return local;
                 }
                 // existing less than current, break through and overwrite
@@ -224,7 +294,7 @@ public class WritingContext
                 }
                 return local;
             }
-            writtenObjs[local.Reference.ObjectNumber] = (Stream.Position, local.Reference);
+            SetWritten(local.Reference.ObjectNumber, Stream.Position, local.Reference);
             WriteObjStart(local.Reference);
             SerializeObject(obj);
             WriteObjEnd();
@@ -263,7 +333,7 @@ public class WritingContext
 
         void HandleNestedIndirect(PdfIndirectRef nir)
         {
-            if (Tracker.TryGetLocalRef(nir, out var lr, true) && writtenObjs.ContainsKey(lr.Reference.ObjectNumber))
+            if (Tracker.TryGetLocalRef(nir, out var lr, true) && IsWritten(lr.Reference.ObjectNumber))
             {
                 return;
             }
@@ -304,11 +374,11 @@ public class WritingContext
     {
         foreach (var (obj, local) in deferredObjects)
         {
-            if (writtenObjs.ContainsKey(local.Reference.ObjectNumber))
+            if (IsWritten(local.Reference.ObjectNumber))
             {
                 continue;
             }
-            writtenObjs[local.Reference.ObjectNumber] = (Stream.Position, local.Reference);
+            SetWritten(local.Reference.ObjectNumber, Stream.Position, local.Reference);
             WriteObjStart(local.Reference);
             SerializeObject(obj);
             WriteObjEnd();
@@ -318,25 +388,22 @@ public class WritingContext
     private void WriteObjStart(XRef xref)
     {
         Debug.Assert(xref.ObjectNumber != 0);
-        if (!Utf8Formatter.TryFormat(xref.ObjectNumber, miniBuff, out var written))
+        Span<byte> buf = stackalloc byte[40];
+        if (!Utf8Formatter.TryFormat(xref.ObjectNumber, buf, out var written))
         {
             throw new ApplicationException("Unable for write Object number integer: " + xref);
         }
-        Stream.Write(miniBuff, 0, written);
-        Stream.WriteByte((byte)' ');
-        if (!Utf8Formatter.TryFormat(xref.Generation, miniBuff, out written))
+        buf[written++] = (byte)' ';
+        if (!Utf8Formatter.TryFormat(xref.Generation, buf.Slice(written), out var genWritten))
         {
             throw new ApplicationException("Unable for write generation integer: " + xref);
         }
-        Stream.Write(miniBuff, 0, written);
-        Stream.WriteByte((byte)' ');
-        Stream.Write(IndirectSequences.obj);
-        Stream.WriteByte((byte)'\n');
+        written += genWritten;
+        " obj\n"u8.CopyTo(buf.Slice(written));
+        Stream.Write(buf.Slice(0, written + 5));
     }
     private void WriteObjEnd()
     {
-        Stream.WriteByte((byte)'\n');
-        Stream.Write(IndirectSequences.endobj);
-        Stream.WriteByte((byte)'\n');
+        Stream.Write("\nendobj\n"u8);
     }
 }

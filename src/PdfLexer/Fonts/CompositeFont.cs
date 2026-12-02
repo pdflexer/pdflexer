@@ -10,13 +10,24 @@ internal class CompositeFont : IReadableFont
     private readonly CMap? _cidInfo;
     private readonly GlyphSet _glyphSet;
     private readonly int _notdefBytes;
+    private readonly BfRangeMap? _toUnicodeRanges;
+    private readonly decimal[]? _defaultBBox;
 
     public bool IsVertical { get; }
     public string Name { get; }
 
     public PdfDictionary NativeObject { get; }
 
-    public CompositeFont(string name, PdfDictionary dict, CMap encoding, GlyphSet glyphSet, int notdefBytes, bool vertical, CMap? cidInfo = null)
+    public CompositeFont(
+        string name,
+        PdfDictionary dict,
+        CMap encoding,
+        GlyphSet glyphSet,
+        int notdefBytes,
+        bool vertical,
+        CMap? cidInfo = null,
+        BfRangeMap? toUnicodeRanges = null,
+        decimal[]? defaultBBox = null)
     {
         Name = name;
         NativeObject = dict;
@@ -25,6 +36,8 @@ internal class CompositeFont : IReadableFont
         _cidInfo = cidInfo;
         _glyphSet = glyphSet;
         _notdefBytes = notdefBytes;
+        _toUnicodeRanges = toUnicodeRanges;
+        _defaultBBox = defaultBBox;
     }
 
     public int GetGlyph(ReadOnlySpan<byte> data, int os, out Glyph glyph)
@@ -46,6 +59,16 @@ internal class CompositeFont : IReadableFont
             glyph = glyph.Clone();
             glyph.CodePoint = cp;
             glyph.CID = cid;
+            if (_toUnicodeRanges != null && _toUnicodeRanges.TryMap(cp, out var ch, out var multiChar))
+            {
+                glyph.Undefined = false;
+                glyph.Char = ch;
+                glyph.MultiChar = multiChar;
+                if (_defaultBBox != null)
+                {
+                    glyph.BBox = _defaultBBox;
+                }
+            }
             if (_cidInfo != null && _cidInfo.HasMapping && _cidInfo.TryGetFallback(cid, out var val))
             {
                 glyph.Undefined = false;

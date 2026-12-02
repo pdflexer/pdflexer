@@ -268,7 +268,8 @@ internal partial class Type1Font
             return;
         }
         using var buffer = str.Contents.GetDecodedBuffer();
-        var (ranges, glyphs, _, _) = CMapReader.ReadCMap(ctx, buffer.GetData());
+        var (_, glyphs, bfRanges, _, _, _) = CMapReader.ReadCMap(ctx, buffer.GetData());
+        CMapReader.ExpandBfRanges(glyphs, bfRanges, 255);
 
         foreach (var glyph in glyphs.Values)
         {

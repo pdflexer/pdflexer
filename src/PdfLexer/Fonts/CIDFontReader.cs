@@ -28,7 +28,7 @@ internal class Type0Font
 
         AddCodePoints(encoding, all);
 
-        AddToUnicodeValues(ctx, t0, encoding, all, b1g);
+        var bfMap = AddToUnicodeValues(ctx, t0, encoding, all, b1g);
 
         CMap? cidInfo = null;
         if (knownDesc)
@@ -58,10 +58,10 @@ internal class Type0Font
         }
 
 
-        SetDefaultWidths(t0, all);
+        var defaultBBox = SetDefaultWidths(t0, all);
         if (vertical)
         {
-            SetDefaultHeights(t0, all);
+            defaultBBox = SetDefaultHeights(t0, all);
         }
 
         var mw = (t0.DescendantFont?.DW ?? 1000f) / 1000f;
@@ -93,7 +93,7 @@ internal class Type0Font
 
         var gs = new GlyphSet(b1g, all, notdef);
 
-        return new CompositeFont(t0.BaseFont?.Value ?? "Empty", t0.NativeObject, encoding, gs, 2, vertical, cidInfo);
+        return new CompositeFont(t0.BaseFont?.Value ?? "Empty", t0.NativeObject, encoding, gs, 2, vertical, cidInfo, bfMap, defaultBBox);
     }
 
     [return: NotNullIfNotNull("name")]
@@ -149,7 +149,7 @@ internal class Type0Font
         {
             var stream = encoding.GetAs<PdfStream>();
             using var buffer = stream.Contents.GetDecodedBuffer();
-            var (ranges, _, cids, isVert) = CMapReader.ReadCMap(ctx, buffer.GetData(), true);
+            var (ranges, _, _, cids, cidRanges, isVert) = CMapReader.ReadCMap(ctx, buffer.GetData(), true);
             if (stream.Dictionary.TryGetValue("UseCMap", out var other))
             {
                 var prev = GetEncoding(ctx, other);
@@ -167,8 +167,15 @@ internal class Type0Font
                         }
                     }
                 }
+                if (prev.encoding.CidRanges != null)
+                {
+                    var merged = new List<CidRange>(prev.encoding.CidRanges.Length + cidRanges.Count);
+                    merged.AddRange(prev.encoding.CidRanges);
+                    merged.AddRange(cidRanges);
+                    cidRanges = merged;
+                }
             }
-            return (new CMap(ranges, cids), isVert);
+            return (new CMap(ranges, cids, cidRanges), isVert);
         }
         return IdentityEncoding();
     }
@@ -193,14 +200,27 @@ internal class Type0Font
             return;
         }
 
-        var cidtogid = t0.DescendantFont?.ReadCIDToGid();
+        var cidtogid = t0.DescendantFont?.ReadCIDToGidArray();
         Dictionary<uint, uint>? cidLu = null;
         if (cidtogid != null)
         {
             cidLu = new Dictionary<uint, uint>();
-            foreach (var (cid, gid) in cidtogid)
+            int lastZeroCid = -1;
+            for (int i = 0; i < cidtogid.Length; i++)
             {
-                cidLu[gid] = cid;
+                uint gid = cidtogid[i];
+                if (gid == 0)
+                {
+                    lastZeroCid = i;
+                }
+                else
+                {
+                    cidLu[gid] = (uint)i;
+                }
+            }
+            if (lastZeroCid >= 0)
+            {
+                cidLu[0] = (uint)lastZeroCid;
             }
         }
 
@@ -230,7 +250,7 @@ internal class Type0Font
     }
 
     private static void AddFromTrueType(ParsingContext ctx, FontType0 t0,
-        Dictionary<uint, uint>? cidtogid, Dictionary<uint, uint>? cidLu,
+        ushort[]? cidtogid, Dictionary<uint, uint>? cidLu,
         Dictionary<uint, Glyph> all, Glyph?[] b1g, ReadOnlySpan<byte> data)
     {
         try
@@ -311,11 +331,7 @@ internal class Type0Font
                     {
                         if (!g.Value.GuessedUnicode) { continue; }
                         var cid = g.Key;
-                        var gid = cid;
-                        if (cidtogid != null)
-                        {
-                            cidtogid.TryGetValue(cid, out gid);
-                        }
+                        var gid = cidtogid == null ? cid : (cid < (uint)cidtogid.Length ? cidtogid[cid] : 0u);
 
                         if (gidToUnicode.TryGetValue(gid, out var name))
                         {
@@ -338,11 +354,11 @@ internal class Type0Font
 
     }
 
-    private static void AddToUnicodeValues(ParsingContext ctx, FontType0 t0, CMap encoding, Dictionary<uint, Glyph> all, Glyph[] b1g)
+    private static BfRangeMap? AddToUnicodeValues(ParsingContext ctx, FontType0 t0, CMap encoding, Dictionary<uint, Glyph> all, Glyph[] b1g)
     {
         if (!t0.NativeObject.TryGetValue(PdfName.ToUnicode, out var obj))
         {
-            return;
+            return null;
         }
         obj = obj.Resolve();
         switch (obj)
@@ -350,7 +366,7 @@ internal class Type0Font
             case PdfName nm:
                 if (!nm.Value.StartsWith("Identity"))
                 {
-                    return;
+                    return null;
                 }
                 foreach (var g in all.Values)
                 {
@@ -360,12 +376,31 @@ internal class Type0Font
                         g.GuessedUnicode = false;
                     }
                 }
-                break;
+                return null;
             case PdfStream stream:
                 {
                     using var buffer = stream.Contents.GetDecodedBuffer();
-                    var (ranges, glyphs, _, _) = CMapReader.ReadCMap(ctx, buffer.GetData());
+                    var (ranges, glyphs, bfRanges, _, _, _) = CMapReader.ReadCMap(ctx, buffer.GetData());
+                    BfRangeMap? bfMap = bfRanges.Count > 0 ? new BfRangeMap(bfRanges) : null;
+
+                    if (bfMap != null)
+                    {
+                        foreach (var existing in all.Values)
+                        {
+                            if (!existing.GuessedUnicode) continue;
+                            var key = existing.CodePoint ?? existing.CID ?? 0;
+                            if (glyphs.ContainsKey(key)) continue;
+                            if (bfMap.TryMap(key, out var ch, out var mc))
+                            {
+                                existing.GuessedUnicode = false;
+                                existing.Char = ch;
+                                existing.MultiChar = mc;
+                            }
+                        }
+                    }
+
                     encoding.TryGetMapping(out var lookup);
+                    var hasCidRanges = encoding.CidRanges != null;
                     foreach (var glyph in glyphs.Values)
                     {
                         var cp = glyph.CodePoint ?? 0;
@@ -379,26 +414,24 @@ internal class Type0Font
                             }
                             continue;
                         }
-                        var cid = cp;
-                        if (lookup != null && lookup.TryGetValue(cp, out var cr))
-                        {
-                            cid = cr.Code;
-                        }
+                        var cid = (lookup != null || hasCidRanges) ? encoding.GetCID(cp) : cp;
                         all[cid] = glyph;
                         if (b1g != null && cid < b1g.Length)
                         {
                             b1g[cid] = glyph;
                         }
                     }
+                    return bfMap;
                 }
-                break;
+            default:
+                return null;
         }
 
     }
 
     private static void AddCodePoints(CMap encoding, Dictionary<uint, Glyph> all)
     {
-        if (!encoding.TryGetMapping(out var mapping))
+        if (!encoding.TryGetMapping(out var mapping) && encoding.CidRanges == null)
         {
             foreach (var g in all.Values)
             {
@@ -406,19 +439,27 @@ internal class Type0Font
             }
             return;
         }
-        Dictionary<uint, uint> lookup = new Dictionary<uint, uint>(); // cid to cp
-        foreach (var kvp in mapping)
+
+        Dictionary<uint, uint>? lookup = null;
+        if (mapping != null && mapping.Count > 0)
         {
-            lookup[kvp.Value.Code] = kvp.Key;
+            lookup = new Dictionary<uint, uint>(mapping.Count); // cid to cp
+            foreach (var kvp in mapping)
+            {
+                lookup[kvp.Value.Code] = kvp.Key;
+            }
         }
 
         foreach (var g in all.Values)
         {
             if (g.CID == null) { continue; } // shouldn't hapen
-            if (lookup.TryGetValue(g.CID.Value, out var cp))
+            if (lookup != null && lookup.TryGetValue(g.CID.Value, out var cp))
             {
                 g.CodePoint = cp;
-
+            }
+            else if (encoding.CidRanges != null && encoding.TryFindCodePointForCid(g.CID.Value, out cp))
+            {
+                g.CodePoint = cp;
             }
             else
             {
@@ -495,10 +536,14 @@ internal class Type0Font
         }
     }
 
-    internal static void SetDefaultWidths(FontType0 t0, Dictionary<uint, Glyph> glyphs)
+    internal static decimal[] SetDefaultWidths(FontType0 t0, Dictionary<uint, Glyph> glyphs)
     {
         var bbox = t0.DescendantFont?.FontDescriptor?.FontBBox;
         var mw = (t0.DescendantFont?.DW ?? 1000f) / 1000f;
+        decimal bboxLly = bbox != null ? bbox.LLy / 1000m : 0m;
+        decimal bboxUry = bbox != null ? bbox.URy / 1000m : (decimal)mw;
+        decimal[] defaultBBox = new decimal[] { 0m, bboxLly, (decimal)mw, bboxUry };
+
         foreach (var glyph in glyphs.Values)
         {
             if (glyph == null) { continue; }
@@ -510,7 +555,12 @@ internal class Type0Font
             {
                 glyph.w0 = 0;
             }
-            if (bbox == null)
+
+            if (glyph.w0 == mw)
+            {
+                glyph.BBox = defaultBBox;
+            }
+            else if (bbox == null)
             {
                 glyph.BBox = new decimal[] { 0, 0, (decimal)glyph.w0, (decimal)glyph.w0 };
             }
@@ -518,11 +568,11 @@ internal class Type0Font
             {
                 // TODO revisit bounding box
                 // var x = bbox.LLx / 1000m;
-                var x = 0;
-                glyph.BBox = new decimal[] { x, bbox.LLy / 1000m, x + (decimal)glyph.w0, bbox.URy / 1000m };
+                glyph.BBox = new decimal[] { 0m, bboxLly, (decimal)glyph.w0, bboxUry };
             }
 
         }
+        return defaultBBox;
     }
 
     internal static (float dx, float dy) GetDW2(FontType0 t0)
@@ -549,10 +599,13 @@ internal class Type0Font
         return (dx, dy);
     }
 
-    internal static void SetDefaultHeights(FontType0 t0, Dictionary<uint, Glyph> glyphs)
+    internal static decimal[] SetDefaultHeights(FontType0 t0, Dictionary<uint, Glyph> glyphs)
     {
         var bbox = t0.DescendantFont?.FontDescriptor?.FontBBox;
         var (dx, dy) = GetDW2(t0);
+        decimal right = bbox != null ? bbox.URx / 1000m : (decimal)dx;
+        decimal[] defaultBBox = new decimal[] { 0m, 0m, right, (decimal)dy };
+
         foreach (var glyph in glyphs.Values)
         {
             if (glyph == null) { continue; }
@@ -564,18 +617,9 @@ internal class Type0Font
             {
                 glyph.w1 = dy;
             }
-            if (bbox == null)
-            {
-                glyph.BBox = new decimal[] { 0, 0, (decimal)dx, (decimal)dy };
-            }
-            else
-            {
-                // TODO revisit bounding box
-                // var y = bbox.LLy / 1000m;
-                // glyph.BBox = new decimal[] { bbox.LLx / 1000m, y, bbox.URx / 1000m, y+(decimal)dy };
-                glyph.BBox = new decimal[] { 0, 0, bbox.URx / 1000m, (decimal)dy };
-            }
+            glyph.BBox = defaultBBox;
         }
+        return defaultBBox;
     }
 
 

@@ -29,17 +29,46 @@ internal class CMapReader
     private static byte[] wmode = Encoding.ASCII.GetBytes("/WMode");
     private static UnicodeEncoding ucBO = new UnicodeEncoding(true, true, false);
     private static UnicodeEncoding uc = new UnicodeEncoding(true, false, false);
-    public static (List<CRange> Ranges, Dictionary<uint, Glyph> Glyphs, Dictionary<uint, CResult> Cids, bool isVertical) ReadCMap(ParsingContext ctx, ReadOnlySpan<byte> data, bool skipGlyphs = false)
+    internal static void ExpandBfRanges(Dictionary<uint, Glyph> glyphs, List<BfRange> bfRanges, uint maxCodePoint)
+    {
+        for (int i = bfRanges.Count - 1; i >= 0; i--)
+        {
+            var r = bfRanges[i];
+            if (r.Start > maxCodePoint) continue;
+            uint end = Math.Min(maxCodePoint, r.End);
+            for (uint cp = r.Start; cp <= end; cp++)
+            {
+                if (!glyphs.ContainsKey(cp))
+                {
+                    r.TryMap(cp, out var ch, out var mc);
+                    glyphs[cp] = new Glyph
+                    {
+                        CodePoint = cp,
+                        Char = ch,
+                        MultiChar = mc
+                    };
+                }
+                if (cp == maxCodePoint) break;
+            }
+        }
+    }
+
+    internal static (List<CRange> Ranges, Dictionary<uint, Glyph> Glyphs, List<BfRange> BfRanges, Dictionary<uint, CResult> Cids, List<CidRange> CidRanges, bool isVertical) ReadCMap(
+        ParsingContext ctx,
+        ReadOnlySpan<byte> data,
+        bool skipGlyphs = false)
     {
         var isVertical = false;
         var ranges = new List<CRange>();
         var glyphs = new Dictionary<uint, Glyph>();
+        var bfRanges = new List<BfRange>();
         var cids = new Dictionary<uint, CResult>();
-        var missing = new List<(int, uint)>();
+        var cidRanges = new List<CidRange>();
+        List<(int Bytes, uint Cp)>? missing = null;
+        List<(int Bytes, uint Start, uint End)>? missingSpans = null;
 
         ToUnicodeState state = ToUnicodeState.None;
         Span<byte> buffer = stackalloc byte[256];
-        var chars = new char[1];
         int bufferUsed = 0;
         var scanner = new Scanner(ctx, data);
 
@@ -163,44 +192,28 @@ internal class CMapReader
 
                     type = scanner.Peek();
                     token = scanner.GetCurrentData();
-                    var ct = (int)(cp2 - cp1);
+                    if (cp2 < cp1)
+                    {
+                        scanner.SkipCurrent();
+                        continue;
+                    }
+
                     switch (type)
                     {
                         case PdfTokenType.NumericObj:
                             if (Utf8Parser.TryParse(token, out uint value, out bufferUsed))
                             {
-                                for (var c = 0; c <= ct; c++)
-                                {
-                                    var cr = new CResult();
-                                    var cp = cp1 + (uint)c;
-                                    cr.Code = value + (uint)c;
-                                    cids[cp] = cr;
-                                    CheckRange(bytes, cp);
-                                }
+                                cidRanges.Add(new CidRange(cp1, cp2, value));
+                                RemoveInRange(cids, cp1, cp2);
+                                CheckRangeSpan(bytes, cp1, cp2);
                             }
                             break;
-                            // case PdfTokenType.ArrayStart:
-                            //     for (var c = 0; c <= ct; c++)
-                            //     {
-                            //         scanner.SkipCurrent();
-                            //         type = scanner.Peek();
-                            //         token = scanner.GetCurrentData();
-                            //         bufferUsed = ctx.StringParser.ConvertBytes(token, buffer);
-                            //         var g = new Glyph();
-                            //         // g.Bytes = bytes;
-                            //         g.CodePoint = cp1 + (uint)c;
-                            //         AddStringVal(g, buffer.Slice(0, bufferUsed));
-                            //         glyphs[g.CodePoint.Value] = g;
-                            //     }
-                            //     scanner.SkipCurrent(); // ]
-                            //     break;
                     }
                 }
                 else if (state == ToUnicodeState.ReadRange)
                 {
                     // c1
                     var token = scanner.GetCurrentData();
-                    var bytes = (token.Length - 2) / 2;
                     var cp1 = ReadCodePoint(ctx, token, buffer);
                     scanner.SkipCurrent();
                     // c2
@@ -212,20 +225,33 @@ internal class CMapReader
 
                     type = scanner.Peek();
                     token = scanner.GetCurrentData();
+                    if (cp2 < cp1)
+                    {
+                        scanner.SkipCurrent();
+                        continue;
+                    }
+
                     var ct = (int)(cp2 - cp1);
                     switch (type)
                     {
                         case PdfTokenType.StringStart:
                             bufferUsed = ctx.StringParser.ConvertBytes(token, buffer);
-
-                            for (var c = 0; c <= ct; c++)
+                            if (bufferUsed == 2)
                             {
-                                var g = new Glyph();
-                                g.CodePoint = cp1 + (uint)c;
-                                // g.Bytes = bytes;
-                                AddStringVal(g, buffer.Slice(0, bufferUsed));
-                                glyphs[g.CodePoint.Value] = g;
-                                buffer[bufferUsed - 1] = (byte)(buffer[bufferUsed - 1] + 1);
+                                uint baseCode = (uint)((buffer[0] << 8) | buffer[1]);
+                                bfRanges.Add(new BfRange(cp1, cp2, baseCode, null));
+                                RemoveInRange(glyphs, cp1, cp2);
+                            }
+                            else if (bufferUsed == 4 && buffer[0] == 0xFE && buffer[1] == 0xFF)
+                            {
+                                uint baseCode = (uint)((buffer[2] << 8) | buffer[3]);
+                                bfRanges.Add(new BfRange(cp1, cp2, baseCode, null));
+                                RemoveInRange(glyphs, cp1, cp2);
+                            }
+                            else if (bufferUsed > 0)
+                            {
+                                bfRanges.Add(new BfRange(cp1, cp2, 0, buffer.Slice(0, bufferUsed).ToArray()));
+                                RemoveInRange(glyphs, cp1, cp2);
                             }
                             break;
                         case PdfTokenType.ArrayStart:
@@ -306,22 +332,47 @@ internal class CMapReader
                     return;
                 }
             }
-            missing!.Add((bytes, cp));
+            (missing ??= new List<(int, uint)>()).Add((bytes, cp));
         }
 
-        if (missing.Any())
+        void CheckRangeSpan(int bytes, uint cp1, uint cp2)
         {
-            foreach (var grp in missing.GroupBy(x=>x.Item1))
+            foreach (var rng in ranges!)
+            {
+                if (rng.Start <= cp1 && rng.End >= cp2)
+                {
+                    return;
+                }
+            }
+            if ((ulong)cp2 - cp1 <= 64)
+            {
+                for (uint c = cp1; c <= cp2; c++)
+                {
+                    CheckRange(bytes, c);
+                    if (c == uint.MaxValue) break;
+                }
+            }
+            else
+            {
+                (missingSpans ??= new List<(int, uint, uint)>()).Add((bytes, cp1, cp2));
+            }
+        }
+
+        if (missing != null && missing.Count > 0)
+        {
+            foreach (var grp in missing.GroupBy(x => x.Bytes))
             {
                 var bytes = grp.Key;
-                var sorted = grp.Select(x => x.Item2).OrderBy(x => x).ToList();
+                var sorted = grp.Select(x => x.Cp).OrderBy(x => x).ToList();
                 uint start = 0;
                 uint last = 0;
+                bool hasStart = false;
                 foreach (var cp in sorted)
                 {
-                    if (start == 0)
+                    if (!hasStart)
                     {
                         last = start = cp;
+                        hasStart = true;
                         continue;
                     }
                     if (cp != last + 1)
@@ -338,21 +389,76 @@ internal class CMapReader
 
                     last = cp;
                 }
+                if (hasStart)
+                {
+                    ranges.Add(new CRange
+                    {
+                        Bytes = bytes,
+                        Start = start,
+                        End = last
+                    });
+                }
+            }
+        }
+
+        if (missingSpans != null)
+        {
+            foreach (var (bytes, s, e) in missingSpans)
+            {
                 ranges.Add(new CRange
                 {
                     Bytes = bytes,
-                    Start = start,
-                    End = last
+                    Start = s,
+                    End = e
                 });
             }
         }
 
-        return (ranges, glyphs, cids, isVertical);
+        return (ranges, glyphs, bfRanges, cids, cidRanges, isVertical);
+    }
+
+    private static void RemoveInRange<T>(Dictionary<uint, T> dict, uint start, uint end)
+    {
+        if (dict.Count == 0 || end < start)
+        {
+            return;
+        }
+        ulong span = (ulong)end - start;
+        if (span < (ulong)dict.Count)
+        {
+            for (uint c = start; c <= end; c++)
+            {
+                dict.Remove(c);
+                if (c == uint.MaxValue) break;
+            }
+        }
+        else
+        {
+            List<uint>? toRemove = null;
+            foreach (var k in dict.Keys)
+            {
+                if (k >= start && k <= end)
+                {
+                    (toRemove ??= new List<uint>()).Add(k);
+                }
+            }
+            if (toRemove != null)
+            {
+                foreach (var k in toRemove)
+                {
+                    dict.Remove(k);
+                }
+            }
+        }
     }
 
     private static uint ReadCodePoint(ParsingContext ctx, ReadOnlySpan<byte> token, Span<byte> buffer)
     {
         int bufferUsed = ctx.StringParser.ConvertBytes(token, buffer);
+        if (bufferUsed <= 0)
+        {
+            return 0;
+        }
 
         uint cp = buffer[0];
         for (var i = 1; i < bufferUsed; i++)
@@ -365,37 +471,15 @@ internal class CMapReader
     private static void AddStringVal(ParsingContext ctx, Glyph g, ReadOnlySpan<byte> token, Span<byte> buffer)
     {
         int bufferUsed = ctx.StringParser.ConvertBytes(token, buffer);
-        string value;
-        if (bufferUsed > 2 && buffer[0] == 0xFE && buffer[1] == 0xFF)
-        {
-            value = ucBO.GetString(buffer.Slice(0, bufferUsed));
-        }
-        else
-        {
-            value = uc.GetString(buffer.Slice(0, bufferUsed));
-        }
-
-        if (value.Length == 1)
-        {
-            g.Char = value[0];
-        }
-        else
-        {
-            g.MultiChar = value;
-        }
+        AddStringVal(g, buffer.Slice(0, bufferUsed));
     }
     private static void AddStringVal(ParsingContext ctx, CResult g, ReadOnlySpan<byte> token, Span<byte> buffer)
     {
         int bufferUsed = ctx.StringParser.ConvertBytes(token, buffer);
-        string value;
-        if (bufferUsed > 2 && buffer[0] == 0xFE && buffer[1] == 0xFF)
-        {
-            value = ucBO.GetString(buffer.Slice(0, bufferUsed));
-        }
-        else
-        {
-            value = uc.GetString(buffer.Slice(0, bufferUsed));
-        }
+        var slice = buffer.Slice(0, bufferUsed);
+        string value = (slice.Length > 2 && slice[0] == 0xFE && slice[1] == 0xFF)
+            ? ucBO.GetString(slice)
+            : uc.GetString(slice);
 
         if (value.Length == 1)
         {

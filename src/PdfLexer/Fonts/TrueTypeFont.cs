@@ -195,7 +195,8 @@ public class TrueTypeFont
     private static Glyph?[] GetToUnicodeGlyphs(ParsingContext ctx, ISimpleUnicode dict, PdfStream data)
     {
         using var buffer = data.Contents.GetDecodedBuffer();
-        var (ranges, glyphs, _, _) = CMapReader.ReadCMap(ctx, buffer.GetData());
+        var (_, glyphs, bfRanges, _, _, _) = CMapReader.ReadCMap(ctx, buffer.GetData());
+        CMapReader.ExpandBfRanges(glyphs, bfRanges, 255);
 
         var lookup = new Glyph?[256];
         foreach (var glyph in glyphs.Values)
