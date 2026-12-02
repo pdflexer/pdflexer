@@ -120,6 +120,7 @@ internal static class ReportGenerator
         Directory.CreateDirectory(outputRoot);
 
         var combinedOutcomes = new List<FileTestOutcome>();
+        var combinedSkipped = new List<SkippedPdfRecord>();
         var suiteRefs = new List<SuiteSummaryRef>();
 
         foreach (var (suite, suiteOutDir, summary) in suiteSummaries)
@@ -137,6 +138,7 @@ internal static class ReportGenerator
                 SummaryMdPath = CombineRelative(relPrefix, "summary.md"),
                 ReportHtmlPath = CombineRelative(relPrefix, "report.html"),
                 TotalFiles = summary.Outcomes.Count,
+                SkippedByFilterCount = summary.SkippedByFilter.Count,
                 RunResultCounts = summary.RunResultCounts,
                 StatusCounts = summary.StatusCounts,
                 DurationMs = summary.Metadata.DurationMs,
@@ -147,6 +149,7 @@ internal static class ReportGenerator
             {
                 combinedOutcomes.Add(PrefixArtifacts(o, relPrefix));
             }
+            combinedSkipped.AddRange(summary.SkippedByFilter);
         }
 
         var rollup = new RunSummary
@@ -157,6 +160,7 @@ internal static class ReportGenerator
             RunResultCounts = CountByResult(combinedOutcomes),
             StatusCounts = CountByStatus(combinedOutcomes),
             Outcomes = combinedOutcomes.OrderBy(GetSortPriority).ThenBy(o => o.Suite).ThenBy(o => o.PdfName, StringComparer.OrdinalIgnoreCase).ToList(),
+            SkippedByFilter = combinedSkipped,
             Suites = suiteRefs,
             ExitCode = exitCode
         };
@@ -798,11 +802,21 @@ internal static class ReportGenerator
         return counts;
     }
 
-    internal static string? TryGetGitSha(string workingDir)
+    internal static string? TryGetGitSha(string workingDir) => TryRunGit(workingDir, "rev-parse --short HEAD");
+
+    internal static string? TryGetGitBranch(string workingDir)
+    {
+        var branch = TryRunGit(workingDir, "rev-parse --abbrev-ref HEAD");
+        return string.IsNullOrWhiteSpace(branch) || string.Equals(branch, "HEAD", StringComparison.Ordinal)
+            ? null
+            : branch;
+    }
+
+    private static string? TryRunGit(string workingDir, string gitArgs)
     {
         try
         {
-            var psi = new ProcessStartInfo("git", "rev-parse --short HEAD")
+            var psi = new ProcessStartInfo("git", gitArgs)
             {
                 WorkingDirectory = Directory.Exists(workingDir) ? workingDir : Environment.CurrentDirectory,
                 RedirectStandardOutput = true,
@@ -812,9 +826,9 @@ internal static class ReportGenerator
             };
             using var proc = Process.Start(psi);
             if (proc == null) return null;
-            var sha = proc.StandardOutput.ReadToEnd().Trim();
+            var output = proc.StandardOutput.ReadToEnd().Trim();
             proc.WaitForExit(1500);
-            return proc.ExitCode == 0 && !string.IsNullOrWhiteSpace(sha) ? sha : null;
+            return proc.ExitCode == 0 && !string.IsNullOrWhiteSpace(output) ? output : null;
         }
         catch
         {

@@ -153,6 +153,7 @@ internal sealed class SuiteSummaryRef
     public required string SummaryMdPath { get; init; }
     public required string ReportHtmlPath { get; init; }
     public int TotalFiles { get; init; }
+    public int SkippedByFilterCount { get; init; }
     public Dictionary<string, int> RunResultCounts { get; init; } = new();
     public Dictionary<string, int> StatusCounts { get; init; } = new();
     public long DurationMs { get; init; }
@@ -171,4 +172,58 @@ internal sealed class RunSummary
     public List<SkippedPdfRecord> SkippedByFilter { get; init; } = new();
     public List<SuiteSummaryRef> Suites { get; init; } = new();
     public int ExitCode { get; init; }
+}
+
+internal sealed class RunHistoryEntry
+{
+    public int SchemaVersion { get; init; } = 1;
+    public required string Label { get; init; }
+    public required string RecordedAtUtc { get; init; }
+    public required string RunGeneratedAtUtc { get; init; }
+    public string? GitCommit { get; init; }
+    public string? GitBranch { get; init; }
+    public string? PdfLexerVersion { get; init; }
+    public string? PdfiumVersion { get; init; }
+    public required string RuntimeFramework { get; init; }
+    public required string OsDescription { get; init; }
+    public int Ppp { get; init; }
+    public string CompareMode { get; init; } = "Exact";
+    public bool Strict { get; init; }
+    public int Workers { get; init; }
+    public int? MaxPages { get; init; }
+    public long DurationMs { get; init; }
+    public int ExitCode { get; init; }
+    public int TotalFiles { get; init; }
+    public int UniquePdfs { get; init; }
+    public int SkippedByFilterCount { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SnapshotPath { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Notes { get; init; }
+
+    public List<SuiteHistoryMetrics> Suites { get; init; } = new();
+}
+
+internal sealed class SuiteHistoryMetrics
+{
+    public required string Suite { get; init; }
+    public int TotalFiles { get; init; }
+    public int SkippedByFilterCount { get; init; }
+    public int ExitCode { get; init; }
+    public long DurationMs { get; init; }
+    public int Match { get; init; }
+    public int Differences { get; init; }
+    public int PdfLexerError { get; init; }
+    public int PdfiumError { get; init; }
+    public int PdfLexerSkip { get; init; }
+    public int WorkerCrash { get; init; }
+    public int Timeout { get; init; }
+    public int Regressions { get; init; }
+    public int Improvements { get; init; }
+    public int ErrorIncreases { get; init; }
+    public int StatusChanges { get; init; }
+    public int NewTests { get; init; }
+    public int ReviewWarnings { get; init; }
 }

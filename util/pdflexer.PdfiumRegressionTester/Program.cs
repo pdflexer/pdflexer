@@ -181,21 +181,56 @@ updateBaselineCommand.SetHandler((context) =>
 rootCommand.AddCommand(updateBaselineCommand);
 
 // Subcommand: compare-runs
-var crBaselineOption = new Option<string>("--baseline-run", description: "Baseline run directory or summary.json.") { IsRequired = true };
-var crCandidateOption = new Option<string>("--candidate-run", description: "Candidate run directory or summary.json.") { IsRequired = true };
+var crBaselineOption = new Option<string>("--baseline-run", description: "Baseline run directory, summary.json(.gz), recorded release label, or 'latest'.") { IsRequired = true };
+var crCandidateOption = new Option<string>("--candidate-run", description: "Candidate run directory, summary.json(.gz), recorded release label, or 'latest'.") { IsRequired = true };
+var crDataOption = new Option<string>("--data", getDefaultValue: () => ".", description: "Baseline directory for resolving 'latest' or recorded release labels.");
 var crOutOption = new Option<string>("--out", getDefaultValue: () => "./run-comparison.md", description: "Output Markdown report path.");
 var crStrictOption = new Option<bool>("--strict", getDefaultValue: () => false, description: "Fail on error increases, status changes, or failing new tests in addition to regressions.");
 
 var compareRunsCommand = new Command("compare-runs", "Compare two regression run summaries (candidate release vs previous release).");
 compareRunsCommand.AddOption(crBaselineOption);
 compareRunsCommand.AddOption(crCandidateOption);
+compareRunsCommand.AddOption(crDataOption);
 compareRunsCommand.AddOption(crOutOption);
 compareRunsCommand.AddOption(crStrictOption);
-compareRunsCommand.SetHandler((baselineRun, candidateRun, outFile, crStrict) =>
+compareRunsCommand.SetHandler((baselineRun, candidateRun, crData, outFile, crStrict) =>
 {
-    returnCode = RunComparer.CompareRuns(baselineRun, candidateRun, outFile, crStrict);
-}, crBaselineOption, crCandidateOption, crOutOption, crStrictOption);
+    returnCode = RunComparer.CompareRuns(baselineRun, candidateRun, outFile, crStrict, crData);
+}, crBaselineOption, crCandidateOption, crDataOption, crOutOption, crStrictOption);
 rootCommand.AddCommand(compareRunsCommand);
+
+// Subcommand: record-run
+var rrFromOption = new Option<string>("--from", description: "Run output directory or summary.json(.gz) to record.") { IsRequired = true };
+var rrDataOption = new Option<string>("--data", getDefaultValue: () => ".", description: "Baseline directory where baselines/run-history.jsonl lives.");
+var rrLabelOption = new Option<string>("--label", description: "Release or milestone label (e.g., v0.1.33-rc1 or hardening-2026-12-02).") { IsRequired = true };
+var rrNotesOption = new Option<string?>("--notes", description: "Optional reviewer notes describing context or known findings.");
+var rrCommitOption = new Option<string?>("--commit", description: "Optional git commit SHA override (defaults to run summary Commit / HEAD).");
+var rrSaveSnapshotOption = new Option<bool>("--save-snapshot", getDefaultValue: () => true, description: "Save compressed portable snapshot under baselines/snapshots/ for future compare-runs.");
+var rrOverwriteOption = new Option<bool>("--overwrite", getDefaultValue: () => false, description: "Overwrite an existing history entry with the same --label.");
+var rrDryRunOption = new Option<bool>("--dry-run", getDefaultValue: () => false, description: "Print recorded metrics without writing history, markdown, or snapshot files.");
+
+var recordRunCommand = new Command("record-run", "Record a regression run into the tracked longitudinal ledger, RELEASE_HISTORY.md, and portable snapshot.");
+recordRunCommand.AddOption(rrFromOption);
+recordRunCommand.AddOption(rrDataOption);
+recordRunCommand.AddOption(rrLabelOption);
+recordRunCommand.AddOption(rrNotesOption);
+recordRunCommand.AddOption(rrCommitOption);
+recordRunCommand.AddOption(rrSaveSnapshotOption);
+recordRunCommand.AddOption(rrOverwriteOption);
+recordRunCommand.AddOption(rrDryRunOption);
+recordRunCommand.SetHandler((context) =>
+{
+    returnCode = RunHistoryManager.RecordRun(
+        context.ParseResult.GetValueForOption(rrFromOption)!,
+        context.ParseResult.GetValueForOption(rrDataOption) ?? ".",
+        context.ParseResult.GetValueForOption(rrLabelOption)!,
+        context.ParseResult.GetValueForOption(rrNotesOption),
+        context.ParseResult.GetValueForOption(rrCommitOption),
+        context.ParseResult.GetValueForOption(rrSaveSnapshotOption),
+        context.ParseResult.GetValueForOption(rrOverwriteOption),
+        context.ParseResult.GetValueForOption(rrDryRunOption));
+});
+rootCommand.AddCommand(recordRunCommand);
 
 rootCommand.SetHandler(async (context) =>
 {

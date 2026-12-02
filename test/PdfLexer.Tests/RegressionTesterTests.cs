@@ -460,6 +460,180 @@ public class RegressionTesterTests
         Assert.Contains("`[rebuild] a.pdf`", diffContent);
     }
 
+    [Fact]
+    public void RunHistoryManager_Records_History_Snapshots_And_Integrates_With_CompareRuns()
+    {
+        using var ws = new TemporaryWorkspace();
+        var dataDir = Path.Combine(ws.TempPath, "data");
+        var run1Root = Path.Combine(ws.TempPath, "run1");
+        var run1Rebuild = Path.Combine(run1Root, "rebuild");
+        var run1Model = Path.Combine(run1Root, "model-rebuild");
+
+        Directory.CreateDirectory(dataDir);
+
+        var rebuildOutcomes = new List<FileTestOutcome>
+        {
+            new()
+            {
+                Suite = "rebuild",
+                PdfName = "a.pdf",
+                InputPath = @"C:\local\corpus\a.pdf",
+                RunResult = RunResult.Match,
+                PreviousStatus = TestStatus.Match,
+                Info = new ErrInfo { PdfName = "a.pdf", Status = TestStatus.Match, FailedPages = new List<int>() },
+                DurationMs = 10,
+                Artifacts = new ArtifactLinks { CandidatePdf = @"C:\local\out\a.pdf" }
+            },
+            new()
+            {
+                Suite = "rebuild",
+                PdfName = "b.pdf",
+                InputPath = @"C:\local\corpus\b.pdf",
+                RunResult = RunResult.Improvement,
+                PreviousStatus = TestStatus.Differences,
+                Info = new ErrInfo { PdfName = "b.pdf", Status = TestStatus.Match, FailedPages = new List<int>() },
+                DurationMs = 20,
+                Artifacts = new ArtifactLinks { DiffImages = new List<string> { "b_b0_c0.png" } }
+            }
+        };
+
+        var modelOutcomes = new List<FileTestOutcome>
+        {
+            new()
+            {
+                Suite = "model-rebuild",
+                PdfName = "a.pdf",
+                InputPath = @"C:\local\corpus\a.pdf",
+                RunResult = RunResult.Match,
+                PreviousStatus = TestStatus.Match,
+                Info = new ErrInfo { PdfName = "a.pdf", Status = TestStatus.Match, FailedPages = new List<int>() },
+                DurationMs = 15
+            }
+        };
+        var modelSkipped = new List<SkippedPdfRecord>
+        {
+            new() { PdfName = "big.pdf", InputPath = @"C:\local\corpus\big.pdf", PageCount = 42, Reason = "pages=42 > max-pages=10" }
+        };
+
+        var rebuildSummary = ReportGenerator.WriteSuiteReport(
+            new SuiteRunConfig { Suite = "rebuild", DataDir = dataDir, OutputDir = run1Rebuild, Ppp = 2 },
+            rebuildOutcomes,
+            new List<SkippedPdfRecord>(),
+            30,
+            exitCode: 0);
+        var modelSummary = ReportGenerator.WriteSuiteReport(
+            new SuiteRunConfig { Suite = "model-rebuild", DataDir = dataDir, OutputDir = run1Model, Ppp = 2, MaxPages = 10 },
+            modelOutcomes,
+            modelSkipped,
+            15,
+            exitCode: 0);
+
+        ReportGenerator.WriteMultiSuiteRollup(
+            run1Root,
+            ReportGenerator.CreateMetadata(dataDir, ppp: 2, CompareMode.Exact, strict: false, workers: 2, timeoutSec: 60, maxPages: 10, keepOutputs: false, durationMs: 45),
+            new[]
+            {
+                ("rebuild", run1Rebuild, rebuildSummary),
+                ("model-rebuild", run1Model, modelSummary)
+            },
+            exitCode: 0);
+
+        // Invalid label rejected
+        Assert.Equal(2, RunHistoryManager.RecordRun(run1Root, dataDir, "latest"));
+        Assert.Equal(2, RunHistoryManager.RecordRun(run1Root, dataDir, "../bad"));
+
+        // Dry-run writes nothing
+        Assert.Equal(0, RunHistoryManager.RecordRun(run1Root, dataDir, "v0.1.0", notes: "Dry run check", dryRun: true));
+        Assert.False(File.Exists(Path.Combine(dataDir, "baselines", RunHistoryManager.HistoryFileName)));
+
+        // Record v0.1.0 cleanly
+        Assert.Equal(0, RunHistoryManager.RecordRun(run1Root, dataDir, "v0.1.0", notes: "Initial baseline | note", commitOverride: "abc1234"));
+
+        var historyPath = Path.Combine(dataDir, "baselines", RunHistoryManager.HistoryFileName);
+        var historyMdPath = Path.Combine(dataDir, "baselines", RunHistoryManager.HistoryMarkdownName);
+        var snapshotPath = Path.Combine(dataDir, "baselines", RunHistoryManager.SnapshotsFolderName, "v0.1.0.summary.json.gz");
+
+        Assert.True(File.Exists(historyPath));
+        Assert.True(File.Exists(historyMdPath));
+        Assert.True(File.Exists(snapshotPath));
+
+        var history = RunHistoryManager.LoadHistory(dataDir);
+        Assert.Single(history);
+        Assert.Equal("v0.1.0", history[0].Label);
+        Assert.Equal("abc1234", history[0].GitCommit);
+        Assert.Equal(3, history[0].TotalFiles);
+        Assert.Equal(2, history[0].UniquePdfs);
+        Assert.Equal(1, history[0].SkippedByFilterCount);
+
+        // Verify snapshot strips local paths and artifacts while preserving outcomes & skipped records
+        var loadedSnapshot = RunComparer.LoadSummary("v0.1.0", dataDir);
+        Assert.Equal(3, loadedSnapshot.Outcomes.Count);
+        Assert.All(loadedSnapshot.Outcomes, o =>
+        {
+            Assert.Equal(string.Empty, o.InputPath);
+            Assert.Empty(o.Artifacts.DiffImages);
+            Assert.Null(o.Artifacts.CandidatePdf);
+        });
+        Assert.Single(loadedSnapshot.SkippedByFilter);
+        Assert.Equal(string.Empty, loadedSnapshot.SkippedByFilter[0].InputPath);
+
+        // Duplicate label refused unless --overwrite
+        Assert.Equal(1, RunHistoryManager.RecordRun(run1Root, dataDir, "v0.1.0", overwrite: false));
+        Assert.Equal(0, RunHistoryManager.RecordRun(run1Root, dataDir, "v0.1.0", notes: "Updated note", commitOverride: "def5678", overwrite: true));
+        history = RunHistoryManager.LoadHistory(dataDir);
+        Assert.Single(history);
+        Assert.Equal("def5678", history[0].GitCommit);
+        Assert.Equal("Updated note", history[0].Notes);
+
+        // Record a second run with a regression and verify compare-runs against 'latest' (now v0.2.0) and 'v0.1.0'
+        var run2Root = Path.Combine(ws.TempPath, "run2");
+        var run2Rebuild = Path.Combine(run2Root, "rebuild");
+        var run2Outcomes = new List<FileTestOutcome>
+        {
+            new()
+            {
+                Suite = "rebuild",
+                PdfName = "a.pdf",
+                InputPath = @"C:\local\corpus\a.pdf",
+                RunResult = RunResult.Regression,
+                PreviousStatus = TestStatus.Match,
+                Info = new ErrInfo { PdfName = "a.pdf", Status = TestStatus.Differences, FailedPages = new List<int> { 0 } },
+                DurationMs = 12
+            },
+            rebuildOutcomes[1]
+        };
+        var run2RebuildSummary = ReportGenerator.WriteSuiteReport(
+            new SuiteRunConfig { Suite = "rebuild", DataDir = dataDir, OutputDir = run2Rebuild, Ppp = 2 },
+            run2Outcomes,
+            new List<SkippedPdfRecord>(),
+            25,
+            exitCode: 1);
+        ReportGenerator.WriteMultiSuiteRollup(
+            run2Root,
+            ReportGenerator.CreateMetadata(dataDir, ppp: 2, CompareMode.Exact, strict: false, workers: 2, timeoutSec: 60, maxPages: 10, keepOutputs: false, durationMs: 25),
+            new[] { ("rebuild", run2Rebuild, run2RebuildSummary) },
+            exitCode: 1);
+
+        var diffLatestMd = Path.Combine(ws.TempPath, "diff-vs-latest.md");
+        Assert.Equal(1, RunComparer.CompareRuns("latest", run2Root, diffLatestMd, dataDir: dataDir));
+        Assert.Contains("`[rebuild] a.pdf`", File.ReadAllText(diffLatestMd));
+
+        var diffLabelMd = Path.Combine(ws.TempPath, "diff-vs-label.md");
+        Assert.Equal(1, RunComparer.CompareRuns("v0.1.0", run2Root, diffLabelMd, dataDir: dataDir));
+        Assert.Contains("Regressions (1)", File.ReadAllText(diffLabelMd));
+
+        Assert.Equal(0, RunHistoryManager.RecordRun(run2Root, dataDir, "v0.2.0", notes: "Candidate rc2", commitOverride: "ghi9012"));
+        history = RunHistoryManager.LoadHistory(dataDir);
+        Assert.Equal(2, history.Count);
+
+        var md = File.ReadAllText(historyMdPath);
+        Assert.Contains("v0.1.0", md);
+        Assert.Contains("v0.2.0", md);
+        Assert.Contains("### `rebuild`", md);
+        Assert.Contains("### `model-rebuild`", md);
+        Assert.Contains("1 (1)", md); // model-rebuild evaluated (skipped)
+    }
+
     private static string CreateSingleTextPdf(string dir, string name, string text)
     {
         var path = Path.Combine(dir, name);

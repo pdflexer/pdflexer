@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 
@@ -5,10 +6,10 @@ namespace pdflexer.PdfiumRegressionTester;
 
 internal static class RunComparer
 {
-    public static int CompareRuns(string baselinePath, string candidatePath, string outPath, bool strict = false)
+    public static int CompareRuns(string baselinePath, string candidatePath, string outPath, bool strict = false, string? dataDir = null)
     {
-        var baseSummary = LoadSummary(baselinePath);
-        var candSummary = LoadSummary(candidatePath);
+        var (baseSummary, baseResolved) = LoadSummaryWithPath(baselinePath, dataDir);
+        var (candSummary, candResolved) = LoadSummaryWithPath(candidatePath, dataDir);
 
         var baseBySuite = GroupBySuite(baseSummary);
         var candBySuite = GroupBySuite(candSummary);
@@ -21,8 +22,8 @@ internal static class RunComparer
         var sb = new StringBuilder();
         sb.AppendLine("# Candidate vs Baseline Release Comparison");
         sb.AppendLine();
-        sb.AppendLine($"- **Baseline Run**: `{Path.GetFullPath(baselinePath)}` (commit `{baseSummary.Metadata.GitCommit ?? "unknown"}`, ppp={baseSummary.Metadata.Ppp}, mode={baseSummary.Metadata.CompareMode})");
-        sb.AppendLine($"- **Candidate Run**: `{Path.GetFullPath(candidatePath)}` (commit `{candSummary.Metadata.GitCommit ?? "unknown"}`, ppp={candSummary.Metadata.Ppp}, mode={candSummary.Metadata.CompareMode})");
+        sb.AppendLine($"- **Baseline Run**: `{baseResolved}` (commit `{baseSummary.Metadata.GitCommit ?? "unknown"}`, ppp={baseSummary.Metadata.Ppp}, mode={baseSummary.Metadata.CompareMode})");
+        sb.AppendLine($"- **Candidate Run**: `{candResolved}` (commit `{candSummary.Metadata.GitCommit ?? "unknown"}`, ppp={candSummary.Metadata.Ppp}, mode={candSummary.Metadata.CompareMode})");
         sb.AppendLine();
 
         sb.AppendLine("## Per-Suite Delta Summary");
@@ -119,17 +120,46 @@ internal static class RunComparer
         return ExitCodeEvaluator.Evaluate(allTransitions, strict);
     }
 
-    internal static RunSummary LoadSummary(string path)
+    internal static RunSummary LoadSummary(string path, string? dataDir = null)
+        => LoadSummaryWithPath(path, dataDir).Summary;
+
+    private static (RunSummary Summary, string ResolvedPath) LoadSummaryWithPath(string path, string? dataDir = null)
     {
         var full = Path.GetFullPath(path);
-        var jsonFile = Directory.Exists(full) ? Path.Combine(full, "summary.json") : full;
-        if (!File.Exists(jsonFile))
+        string? jsonFile = null;
+
+        if (Directory.Exists(full))
         {
-            throw new FileNotFoundException($"summary.json not found at '{jsonFile}'.", jsonFile);
+            var plain = Path.Combine(full, "summary.json");
+            var gzipped = Path.Combine(full, "summary.json.gz");
+            jsonFile = File.Exists(plain) ? plain : gzipped;
+        }
+        else if (File.Exists(full))
+        {
+            jsonFile = full;
+        }
+        else if (!string.IsNullOrWhiteSpace(dataDir))
+        {
+            jsonFile = RunHistoryManager.TryResolveSnapshotPath(dataDir, path);
         }
 
-        return JsonSerializer.Deserialize<RunSummary>(File.ReadAllText(jsonFile), ReportGenerator.ReportJsonOptions)
+        if (string.IsNullOrWhiteSpace(jsonFile) || !File.Exists(jsonFile))
+        {
+            throw new FileNotFoundException($"summary.json not found at '{jsonFile ?? path}'.", jsonFile ?? path);
+        }
+
+        if (jsonFile.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
+        {
+            using var fs = File.OpenRead(jsonFile);
+            using var gz = new GZipStream(fs, CompressionMode.Decompress);
+            var gzSummary = JsonSerializer.Deserialize<RunSummary>(gz, ReportGenerator.ReportJsonOptions)
+                ?? throw new InvalidDataException($"Unable to deserialize RunSummary from '{jsonFile}'.");
+            return (gzSummary, jsonFile);
+        }
+
+        var summary = JsonSerializer.Deserialize<RunSummary>(File.ReadAllText(jsonFile), ReportGenerator.ReportJsonOptions)
             ?? throw new InvalidDataException($"Unable to deserialize RunSummary from '{jsonFile}'.");
+        return (summary, jsonFile);
     }
 
     private static Dictionary<string, Dictionary<string, FileTestOutcome>> GroupBySuite(RunSummary summary)

@@ -197,16 +197,13 @@ internal static class BaselineManager
         var full = Path.GetFullPath(fromPath);
         if (File.Exists(full))
         {
-            if (full.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            if (full.EndsWith(".json", StringComparison.OrdinalIgnoreCase) || full.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
             {
-                var summary = JsonSerializer.Deserialize<RunSummary>(File.ReadAllText(full), ReportGenerator.ReportJsonOptions);
-                if (summary != null)
-                {
-                    return summary.Outcomes
-                        .Where(o => string.Equals(o.Suite, suite, StringComparison.OrdinalIgnoreCase))
-                        .Select(o => o.Info)
-                        .ToList();
-                }
+                var summary = RunComparer.LoadSummary(full);
+                return summary.Outcomes
+                    .Where(o => string.Equals(o.Suite, suite, StringComparison.OrdinalIgnoreCase))
+                    .Select(o => o.Info)
+                    .ToList();
             }
             else
             {
@@ -219,7 +216,9 @@ internal static class BaselineManager
             var candidates = new[]
             {
                 Path.Combine(full, suite, "summary.json"),
+                Path.Combine(full, suite, "summary.json.gz"),
                 Path.Combine(full, "summary.json"),
+                Path.Combine(full, "summary.json.gz"),
                 Path.Combine(full, suite, $"{suite}.err.jsonl"),
                 Path.Combine(full, $"{suite}.err.jsonl")
             };

@@ -56,11 +56,24 @@ dotnet run --project util/pdflexer.PdfiumRegressionTester -c Release -f net10.0 
 
 ```powershell
 dotnet run --project util/pdflexer.PdfiumRegressionTester -c Release -f net10.0 -- `
-  compare-runs --baseline-run test/results/prev-release --candidate-run test/results/release-candidate `
+  compare-runs --data util/pdflexer.PdfiumRegressionTester `
+  --baseline-run latest --candidate-run test/results/release-candidate `
   --out test/results/release-delta.md
 ```
 
-### 5. Traceable Baseline Updates (`update-baseline`)
+(`--baseline-run` and `--candidate-run` accept a run output folder, a `summary.json(.gz)` file, a recorded label from `baselines/run-history.jsonl`, or `latest`.)
+
+### 5. Record Release / Milestone Runs (`record-run`)
+
+Append a validated run to the tracked longitudinal ledger (`baselines/run-history.jsonl`), regenerate `baselines/RELEASE_HISTORY.md`, and save a compact portable snapshot under `baselines/snapshots/<label>.summary.json.gz`:
+
+```powershell
+dotnet run --project util/pdflexer.PdfiumRegressionTester -c Release -f net10.0 -- `
+  record-run --from test/results/release-candidate --data util/pdflexer.PdfiumRegressionTester `
+  --label v0.1.33-rc1 --notes "Full 667-PDF release candidate sweep at ppp=2"
+```
+
+### 6. Traceable Baseline Updates (`update-baseline`)
 
 Preview changes safely with `--dry-run` (refuses to absorb regressions unless `--allow-regressions` is explicitly supplied):
 
@@ -71,7 +84,7 @@ dotnet run --project util/pdflexer.PdfiumRegressionTester -c Release -f net10.0 
   --category bug-fixed --reason "CMap initialization resolved missing glyph diffs" --dry-run
 ```
 
-### 6. Download Optional Corpus `.link` PDFs (`download`)
+### 7. Download Optional Corpus `.link` PDFs (`download`)
 
 ```powershell
 dotnet run --project util/pdflexer.PdfiumRegressionTester -c Release -f net10.0 -- `
