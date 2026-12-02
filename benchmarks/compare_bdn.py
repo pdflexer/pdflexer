@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import gzip
 import json
 import math
 import os
@@ -41,9 +42,58 @@ def find_bdn_json_files(target: str) -> List[Path]:
         raise FileNotFoundError(f"Benchmark JSON path does not exist: {target}")
     matches = sorted(p.rglob("*-report-full.json"))
     if not matches:
-        # Fallback if a directory contains generic .json files
+        # Fallback if a directory contains generic .json or .json.gz files
         matches = sorted(p.rglob("*.json"))
+    if not matches:
+        matches = sorted(p.rglob("*.json.gz"))
     return matches
+
+
+def resolve_bdn_target(target: str, history_dir: Optional[str], kind: str) -> str:
+    if Path(target).exists():
+        return target
+    if not history_dir:
+        return target
+
+    hdir = Path(history_dir)
+    key = target.strip()
+    ledger = hdir / f"{kind}.jsonl"
+
+    if key.lower() == "latest":
+        if ledger.exists():
+            entries = [
+                json.loads(line)
+                for line in ledger.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            for entry in reversed(entries):
+                snap = entry.get("snapshot_path")
+                if snap:
+                    cand = hdir / snap
+                    if cand.exists():
+                        return str(cand)
+        return target
+
+    for cand in (
+        hdir / "snapshots" / kind / f"{key}.json.gz",
+        hdir / "snapshots" / kind / key,
+    ):
+        if cand.exists():
+            return str(cand)
+
+    if ledger.exists():
+        entries = [
+            json.loads(line)
+            for line in ledger.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        for entry in reversed(entries):
+            if str(entry.get("label", "")).lower() == key.lower() and entry.get("snapshot_path"):
+                cand = hdir / entry["snapshot_path"]
+                if cand.exists():
+                    return str(cand)
+
+    return target
 
 
 def benchmark_key(b: Dict[str, Any]) -> str:
@@ -91,8 +141,12 @@ def load_bdn_directory(target: str) -> Tuple[Dict[str, BenchEntry], Dict[str, An
     entries: Dict[str, BenchEntry] = {}
     host_info: Dict[str, Any] = {}
     for file_path in files:
-        with file_path.open("r", encoding="utf-8") as fh:
-            data = json.load(fh)
+        if file_path.suffix.lower() == ".gz":
+            with gzip.open(file_path, "rt", encoding="utf-8") as fh:
+                data = json.load(fh)
+        else:
+            with file_path.open("r", encoding="utf-8") as fh:
+                data = json.load(fh)
         if not host_info and isinstance(data.get("HostEnvironmentInfo"), dict):
             host_info = data["HostEnvironmentInfo"]
         for b in data.get("Benchmarks") or []:
@@ -423,6 +477,21 @@ def render_markdown(
         b_rt = base_host.get("RuntimeVersion", "unknown")
         h_rt = head_host.get("RuntimeVersion", "unknown")
         lines.append(f"- **Runtime**: Base `{b_rt}` vs Head `{h_rt}`")
+        b_cpu = (base_host.get("ProcessorName") or "").strip()
+        h_cpu = (head_host.get("ProcessorName") or "").strip()
+        b_os = (base_host.get("OsVersion") or "").strip()
+        h_os = (head_host.get("OsVersion") or "").strip()
+        if b_cpu or h_cpu or b_os or h_os:
+            lines.append(f"- **Host**: Base `{b_cpu or 'unknown'} / {b_os or 'unknown'}` vs Head `{h_cpu or 'unknown'} / {h_os or 'unknown'}`")
+        cpu_mismatch = bool(b_cpu and h_cpu and b_cpu != h_cpu)
+        os_mismatch = bool(b_os and h_os and b_os != h_os)
+        if cpu_mismatch or os_mismatch:
+            lines.append("")
+            lines.append(
+                f"> **Host mismatch warning**: Base and Head ran on different hardware/OS "
+                f"(`{b_cpu or 'unknown'} / {b_os or 'unknown'}` vs `{h_cpu or 'unknown'} / {h_os or 'unknown'}`). "
+                f"Managed allocations remain directly comparable; treat latency deltas as directional only."
+            )
     lines.append("")
     lines.append(
         "| Benchmark | Base Mean | Head Mean | Latency Δ | p-value | Verdict | Base Alloc | Head Alloc | Alloc Δ | Alloc Status |"
@@ -496,19 +565,22 @@ def export_ghab(entries: Dict[str, BenchEntry], latency_path: Optional[str], all
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Diff BenchmarkDotNet *-report-full.json results or export GHAB metrics.")
-    parser.add_argument("--base", help="Base BenchmarkDotNet artifacts/results directory or *-report-full.json file.")
-    parser.add_argument("--head", required=True, help="Head BenchmarkDotNet artifacts/results directory or *-report-full.json file.")
+    parser.add_argument("--base", help="Base BenchmarkDotNet artifacts/results directory, *-report-full.json(.gz), recorded label, or 'latest'.")
+    parser.add_argument("--head", required=True, help="Head BenchmarkDotNet artifacts/results directory, *-report-full.json(.gz), recorded label, or 'latest'.")
+    parser.add_argument("--history-dir", default=str(Path(__file__).resolve().parent / "history"), help="Benchmark history directory for resolving labels/'latest'.")
+    parser.add_argument("--kind", choices=["bdn-internal", "bdn-compare"], default="bdn-internal", help="Benchmark ledger kind for resolving labels/'latest'.")
     parser.add_argument("--out", help="Optional Markdown output path.")
     parser.add_argument("--json-out", help="Optional structured JSON diff output path.")
     parser.add_argument("--alpha", type=float, default=0.05, help="Significance threshold (default: 0.05).")
-    parser.add_argument("--min-effect-pct", type=float, default=3.0, help="Minimum latency change % to classify Faster/Slower (default: 3.0).")
-    parser.add_argument("--alloc-threshold-pct", type=float, default=2.0, help="Allocation regression threshold % (default: 2.0).")
+    parser.add_argument("--min-effect-pct", type=float, default=3.0, help="Minimum latency change %% to classify Faster/Slower (default: 3.0).")
+    parser.add_argument("--alloc-threshold-pct", type=float, default=2.0, help="Allocation regression threshold %% (default: 2.0).")
     parser.add_argument("--fail-on-regression", action="store_true", help="Exit 1 if any Slower or allocation regression is detected.")
     parser.add_argument("--export-ghab-latency", help="Export head latency metrics to github-action-benchmark customSmallerIsBetter JSON.")
     parser.add_argument("--export-ghab-alloc", help="Export head managed allocation metrics to github-action-benchmark customSmallerIsBetter JSON.")
     args = parser.parse_args(argv)
 
-    head_map, head_host = load_bdn_directory(args.head)
+    head_resolved = resolve_bdn_target(args.head, args.history_dir, args.kind)
+    head_map, head_host = load_bdn_directory(head_resolved)
 
     if args.export_ghab_latency or args.export_ghab_alloc:
         export_ghab(head_map, args.export_ghab_latency, args.export_ghab_alloc)
@@ -518,7 +590,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if not args.base:
         parser.error("--base is required unless only --export-ghab-* is specified.")
 
-    base_map, base_host = load_bdn_directory(args.base)
+    base_resolved = resolve_bdn_target(args.base, args.history_dir, args.kind)
+    base_map, base_host = load_bdn_directory(base_resolved)
     rows = compare_entries(base_map, head_map, args.alpha, args.min_effect_pct, args.alloc_threshold_pct)
     md = render_markdown(rows, base_host, head_host, args.alpha, args.min_effect_pct, args.alloc_threshold_pct)
 

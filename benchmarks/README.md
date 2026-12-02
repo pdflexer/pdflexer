@@ -74,6 +74,45 @@ python3 benchmarks/compare_bdn.py \
 
 ---
 
+## 3a. Formal Longitudinal Performance History (`benchmarks/history/`)
+
+To keep tracked, human-readable release baselines in git across all three benchmark layers (`bdn-internal`, `bdn-compare`, and `polyglot`), use `benchmarks/record_results.py`:
+
+```bash
+# Record Internal BDN baseline -> benchmarks/history/bdn-internal.jsonl + INTERNAL_PERF.md + snapshots/bdn-internal/<label>.json.gz
+python3 benchmarks/record_results.py record \
+  --kind bdn-internal \
+  --from test/results/bdn-internal-baseline/results \
+  --label v0.1.33-win \
+  --notes "Release candidate Windows .NET 10 Internal CI profile"
+
+# Record .NET Cross-Library Compare baseline -> DOTNET_COMPARE.md + snapshots/bdn-compare/<label>.json.gz
+python3 benchmarks/record_results.py record \
+  --kind bdn-compare \
+  --from test/results/bdn-compare-baseline/results \
+  --label v0.1.33-win \
+  --notes "Release candidate .NET Compare (PdfLexer vs PdfPig, PdfSharp, PDFiumCore)"
+
+# Record Cross-Ecosystem Polyglot baseline -> POLYGLOT_COMPARE.md + snapshots/polyglot/<label>.json.gz
+python3 benchmarks/record_results.py record \
+  --kind polyglot \
+  --from benchmarks/results/latest.json \
+  --label v0.1.33-linux \
+  --notes "Docker full cross-ecosystem matrix"
+```
+
+Compare new runs against `latest` or any recorded label (hardware/OS differences are flagged automatically in the diff header):
+
+```bash
+# Compare BDN results against latest recorded snapshot
+python3 benchmarks/compare_bdn.py --kind bdn-internal --base latest --head ./bench-artifacts/results --out bench-diff.md
+
+# Compare Polyglot results against latest recorded snapshot
+python3 benchmarks/record_results.py compare-polyglot --base latest --head benchmarks/results/latest.json --out polyglot-diff.md
+```
+
+---
+
 ## 4. Cross-Ecosystem Polyglot Harness
 
 ### Uniform Runner Contract

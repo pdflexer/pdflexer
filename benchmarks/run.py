@@ -570,6 +570,15 @@ def verify_results(results: List[Dict[str, Any]], manifest_pages_by_suite: Dict[
     return anomalies
 
 
+def get_git_metadata() -> Tuple[Optional[str], Optional[str]]:
+    sha_res = run_cmd(["git", "rev-parse", "--short", "HEAD"])
+    sha = sha_res.stdout.strip() if sha_res.returncode == 0 and sha_res.stdout.strip() else None
+    br_res = run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"])
+    branch_raw = br_res.stdout.strip() if br_res.returncode == 0 else ""
+    branch = branch_raw if branch_raw and branch_raw != "HEAD" else None
+    return sha, branch
+
+
 def get_text_extraction_kind(library: str, task: str) -> str:
     lib = library.lower()
     if task == "text":
@@ -593,6 +602,11 @@ def render_markdown(
         "# PdfLexer Cross-Ecosystem Polyglot Benchmark Report",
         "",
         f"- **Timestamp (UTC)**: {metadata['timestamp_utc']}",
+    ]
+    if metadata.get("git_commit"):
+        branch_part = f" (`{metadata['git_branch']}`)" if metadata.get("git_branch") else ""
+        lines.append(f"- **Git**: `{metadata['git_commit']}`{branch_part}")
+    lines.extend([
         f"- **Host OS**: `{metadata['os']}` ({metadata['arch']})",
         f"- **CPU**: `{metadata['cpu']}` ({metadata['cpu_count']} logical cores)",
         f"- **Manifest**: `{metadata['manifest']}` | **Warmup**: {metadata['warmup']} | **Iterations**: {metadata['iters']}",
@@ -601,7 +615,7 @@ def render_markdown(
         "",
         f"- **Available Libraries ({len(available_libs)})**: " +
         (", ".join(f"`{x['library']}` ({x['ecosystem']} {x['version']})" for x in available_libs) or "none"),
-    ]
+    ])
     if skipped:
         lines.append("- **Skipped / Unavailable**:")
         for s in skipped:
@@ -794,8 +808,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             seen_skip.add(k)
             uniq_skipped.append(s)
 
+    git_commit, git_branch = get_git_metadata()
     metadata = {
         "timestamp_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "git_commit": git_commit,
+        "git_branch": git_branch,
         "os": f"{platform.system()} {platform.release()}",
         "arch": platform.machine(),
         "cpu": platform.processor() or "unknown",
