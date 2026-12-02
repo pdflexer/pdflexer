@@ -11,9 +11,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
       - name: Setup .NET
-        uses: actions/setup-dotnet@v1
+        uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
       - name: pdfcpu
@@ -28,4 +28,9 @@ jobs:
         run: |
           export PDFCPU_PATH=$(pwd)/pdfcpu_0.6.0_Linux_x86_64/pdfcpu
           dotnet test --no-build --verbosity normal --filter FullyQualifiedName\!~ImageTests
-
+      - name: Restore Benchmarks (Release)
+        run: dotnet restore util/PdfLexer.Benchmarks/PdfLexer.Benchmarks.csproj -p:Configuration=Release
+      - name: Build Benchmarks (Release)
+        run: dotnet build util/PdfLexer.Benchmarks/PdfLexer.Benchmarks.csproj -c Release -f net10.0 --no-restore
+      - name: Smoke Test Internal Benchmarks
+        run: dotnet run --project util/PdfLexer.Benchmarks/PdfLexer.Benchmarks.csproj -c Release -f net10.0 --no-build -- --profile smoke --anyCategories Internal --artifacts ./bench-smoke-artifacts

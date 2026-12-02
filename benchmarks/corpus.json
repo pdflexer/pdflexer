@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "default_root": "test/pdfs/pdfjs",
+  "suites": {
+    "text-standard": {
+      "description": "Standard multi-page text and font extraction corpus from tracked pdf.js fixtures",
+      "tasks": ["text", "words"],
+      "files": [
+        { "path": "tracemonkey.pdf", "bytes": 1016315, "pages": 14 },
+        { "path": "TAMReview.pdf", "bytes": 674629, "pages": 23 },
+        { "path": "basicapi.pdf", "bytes": 105779, "pages": 3 },
+        { "path": "bug1669099.pdf", "bytes": 187596, "pages": 1 }
+      ]
+    },
+    "text-large": {
+      "description": "Large multi-hundred-page text extraction throughput corpus",
+      "tasks": ["text", "words"],
+      "files": [
+        { "path": "freeculture.pdf", "bytes": 2598727, "pages": 352 },
+        { "path": "tracemonkey.pdf", "bytes": 1016315, "pages": 14 },
+        { "path": "TAMReview.pdf", "bytes": 674629, "pages": 23 }
+      ]
+    },
+    "merge-batch": {
+      "description": "Cross-library compatible multi-document merge corpus (43 total pages)",
+      "tasks": ["merge"],
+      "files": [
+        { "path": "basicapi.pdf", "bytes": 105779, "pages": 3 },
+        { "path": "TAMReview.pdf", "bytes": 674629, "pages": 23 },
+        { "path": "tracemonkey.pdf", "bytes": 1016315, "pages": 14 },
+        { "path": "canvas.pdf", "bytes": 150904, "pages": 2 },
+        { "path": "issue925.pdf", "bytes": 80185, "pages": 1 }
+      ]
+    },
+    "split-standard": {
+      "description": "Multi-page per-page split corpus (37 pages)",
+      "tasks": ["split"],
+      "files": [
+        { "path": "TAMReview.pdf", "bytes": 674629, "pages": 23 },
+        { "path": "tracemonkey.pdf", "bytes": 1016315, "pages": 14 }
+      ]
+    },
+    "split-large": {
+      "description": "High-page-count single-document split stress corpus (352 pages)",
+      "tasks": ["split"],
+      "files": [
+        { "path": "freeculture.pdf", "bytes": 2598727, "pages": 352 }
+      ]
+    },
+    "images": {
+      "description": "Tracked PDFs exercising 1-bit gray, CCITT fax, CMYK JPEG, and DeviceRGB images",
+      "tasks": ["images"],
+      "files": [
+        { "path": "images_1bit_grayscale.pdf", "bytes": 4573, "pages": 1 },
+        { "path": "ccitt_EndOfBlock_false.pdf", "bytes": 3256, "pages": 1 },
+        { "path": "cmykjpeg.pdf", "bytes": 374080, "pages": 1 },
+        { "path": "canvas.pdf", "bytes": 150904, "pages": 2 }
+      ]
+    },
+    "merge-dedup": {
+      "description": "Shared-resource deduplication merge stress corpus (15x canvas.pdf, 30 pages)",
+      "tasks": ["merge"],
+      "files": [
+        { "path": "canvas.pdf", "bytes": 150904, "pages": 2 },
+        { "path": "canvas.pdf", "bytes": 150904, "pages": 2 },
+        { "path": "canvas.pdf", "bytes": 150904, "pages": 2 },
+        { "path": "canvas.pdf", "bytes": 150904, "pages": 2 },
+        { "path": "canvas.pdf", "bytes": 150904, "pages": 2 },
+        { "path": "canvas.pdf", "bytes": 150904, "pages": 2 },
+        { "path": "canvas.pdf", "bytes": 150904, "pages": 2 },
+        { "path": "canvas.pdf", "bytes": 150904, "pages": 2 },
+        { "path": "canvas.pdf", "bytes": 150904, "pages": 2 },
+        { "path": "canvas.pdf", "bytes": 150904, "pages": 2 },
+        { "path": "canvas.pdf", "bytes": 150904, "pages": 2 },
+        { "path": "canvas.pdf", "bytes": 150904, "pages": 2 },
+        { "path": "canvas.pdf", "bytes": 150904, "pages": 2 },
+        { "path": "canvas.pdf", "bytes": 150904, "pages": 2 },
+        { "path": "canvas.pdf", "bytes": 150904, "pages": 2 }
+      ]
+    },
+    "rewrite": {
+      "description": "Full open and rewrite/save round-trip corpus",
+      "tasks": ["rewrite"],
+      "files": [
+        { "path": "tracemonkey.pdf", "bytes": 1016315, "pages": 14 },
+        { "path": "TAMReview.pdf", "bytes": 674629, "pages": 23 },
+        { "path": "basicapi.pdf", "bytes": 105779, "pages": 3 },
+        { "path": "canvas.pdf", "bytes": 150904, "pages": 2 }
+      ]
+    }
+  }
+}

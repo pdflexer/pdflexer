@@ -354,3 +354,18 @@ MigrationBackup/
 # Ionide (cross platform F# VS Code tools) working folder
 .ionide/
 /test/pdfs/pdfjs/outputStreams
+
+# Polyglot benchmark outputs & runner build artifacts
+benchmarks/results/
+benchmarks/runners/dotnet/aot-publish/
+benchmarks/runners/dotnet-aot/aot-publish/
+benchmarks/runners/cpp-*/build/
+benchmarks/runners/go-pdfcpu/pdfcpu-runner
+benchmarks/runners/go-pdfcpu/pdfcpu-runner.exe
+benchmarks/runners/cpp-poppler/poppler-runner
+benchmarks/runners/cpp-poppler/poppler-runner.exe
+benchmarks/runners/cpp-qpdf/qpdf-runner
+benchmarks/runners/cpp-qpdf/qpdf-runner.exe
+benchmarks/runners/java-pdfbox/target/
+.bench-worktrees/
+

@@ -1,0 +1,4 @@
+pymupdf==2.2
+pikepdf==10.18.3
+pypdf==7.2.0
+pypdfium2==5.15.2

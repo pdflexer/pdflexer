@@ -1,0 +1,191 @@
+name: Benchmarks
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*.*.*"
+  pull_request:
+    branches: [main]
+    types: [labeled, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Workflow mode: track or compare"
+        required: true
+        default: "track"
+        type: choice
+        options:
+          - track
+          - compare
+      profile:
+        description: "BenchmarkDotNet profile"
+        required: true
+        default: "ci"
+        type: choice
+        options:
+          - smoke
+          - ci
+          - full
+      filter:
+        description: "BenchmarkDotNet --filter pattern"
+        required: false
+        default: "*"
+      base_ref:
+        description: "Base git ref for compare mode"
+        required: false
+        default: "main"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  pr-compare:
+    if: >-
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-benchmarks')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'compare')
+    runs-on: ${{ vars.BENCHMARK_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run A/B worktree comparison
+        env:
+          BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || inputs.base_ref }}
+          PROFILE: ${{ inputs.profile || 'ci' }}
+          FILTER: ${{ inputs.filter || '*' }}
+        run: |
+          chmod +x ./scripts/bench-compare.sh
+          ./scripts/bench-compare.sh \
+            --base-ref "$BASE_REF" \
+            --profile "$PROFILE" \
+            --filter "$FILTER" \
+            --categories Internal \
+            --out-markdown bench-diff.md
+      - name: Upload comparison report
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-pr-diff
+          path: bench-diff.md
+      - name: Comment PR with benchmark diff
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const body = fs.readFileSync('bench-diff.md', 'utf8');
+            const marker = '<!-- pdflexer-benchmark-diff -->';
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+  track-history:
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'track')
+    runs-on: ${{ vars.BENCHMARK_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Restore & Build Benchmarks
+        run: |
+          dotnet restore util/PdfLexer.Benchmarks/PdfLexer.Benchmarks.csproj -p:Configuration=Release
+          dotnet build util/PdfLexer.Benchmarks/PdfLexer.Benchmarks.csproj -c Release -f net10.0 --no-restore
+      - name: Run Internal Regression Benchmarks
+        env:
+          PROFILE: ${{ inputs.profile || 'ci' }}
+          FILTER: ${{ inputs.filter || '*' }}
+        run: |
+          dotnet run --project util/PdfLexer.Benchmarks/PdfLexer.Benchmarks.csproj -c Release -f net10.0 --no-build -- \
+            --profile "$PROFILE" \
+            --filter "$FILTER" \
+            --anyCategories Internal \
+            --artifacts ./bench-artifacts
+      - name: Export GHAB Latency & Allocation Metrics
+        run: |
+          python3 benchmarks/compare_bdn.py \
+            --head ./bench-artifacts/results \
+            --export-ghab-latency ghab-latency.json \
+            --export-ghab-alloc ghab-alloc.json
+      - name: Upload Full BDN Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: bdn-internal-${{ github.run_number }}
+          path: ./bench-artifacts/results
+      - name: Ensure gh-pages branch exists
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            CURRENT_SHA=$(git rev-parse HEAD)
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git checkout --orphan gh-pages
+            git rm -rf . >/dev/null 2>&1 || true
+            touch .nojekyll
+            printf '# PdfLexer Benchmark History\n\nAuto-initialized by GitHub Actions.\n' > README.md
+            git add .nojekyll README.md
+            git commit -m "Initialize gh-pages branch for benchmark history"
+            git push origin gh-pages
+            git checkout -f "$CURRENT_SHA"
+          fi
+      - name: Publish Latency History to gh-pages
+        uses: benchmark-action/github-action-benchmark@v1
+        with:
+          name: PdfLexer Internal Latency
+          tool: customSmallerIsBetter
+          output-file-path: ghab-latency.json
+          gh-pages-branch: gh-pages
+          benchmark-data-dir-path: dev/bench/latency
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          auto-push: true
+          alert-threshold: "115%"
+          comment-on-alert: false
+          fail-on-alert: false
+      - name: Publish Allocation History to gh-pages
+        uses: benchmark-action/github-action-benchmark@v1
+        with:
+          name: PdfLexer Internal Allocations
+          tool: customSmallerIsBetter
+          output-file-path: ghab-alloc.json
+          gh-pages-branch: gh-pages
+          benchmark-data-dir-path: dev/bench/alloc
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          auto-push: true
+          alert-threshold: "102%"
+          comment-on-alert: false
+          fail-on-alert: false
