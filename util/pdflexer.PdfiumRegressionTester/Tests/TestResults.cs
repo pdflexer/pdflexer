@@ -1,156 +1,114 @@
-﻿using PdfLexer;
+﻿using System.Diagnostics;
+using PdfLexer;
 using PdfLexer.Content;
-using PdfLexer.Operators;
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Text.Json;
-using System.Threading.Tasks;
 
 namespace pdflexer.PdfiumRegressionTester.Tests;
-
-internal class TestResults : IDisposable
-{
-
-    public TestResults(string namePrefix)
-    {
-        // lo = File.OpenWrite(namePrefix + ".log");
-        // lo.Seek(0, SeekOrigin.End);
-        // er = File.OpenWrite(namePrefix + ".err.jsonl");
-        // er.Seek(0, SeekOrigin.End);
-    }
-
-    public void Dispose()
-    {
-        // lo.Dispose();
-        // er.Dispose();
-    }
-
-    public void Log(string msg)
-    {
-        // lo.Write(Encoding.UTF8.GetBytes(msg));
-        // lo.WriteByte((byte)'\n');
-        // lo.Flush();
-    }
-
-    public void WriteError(ErrInfo err)
-    {
-        // lo.Write(JsonSerializer.SerializeToUtf8Bytes(err));
-        // lo.WriteByte((byte)'\n');
-        // lo.Flush();
-    }
-}
-
 
 internal interface ITest
 {
     (List<string>, int) RunTest(string inputPath, string outputPath);
 }
 
-public enum RunResult
-{
-    NewTest,
-    Regression,
-    MatchErrorIncrease,
-    Improvement,
-    Match
-}
-
 internal class TestRunner
 {
-    private Dictionary<string, ErrInfo> existing;
+    private readonly Dictionary<string, ErrInfo> _existing;
+    private readonly SuiteRunConfig _config;
 
-    public TestRunner(Dictionary<string, ErrInfo> errorInfo)
+    public TestRunner(Dictionary<string, ErrInfo> errorInfo, SuiteRunConfig? config = null)
     {
-        existing = errorInfo;
+        _existing = errorInfo;
+        _config = config ?? new SuiteRunConfig
+        {
+            Suite = "unknown",
+            DataDir = ".",
+            OutputDir = "."
+        };
     }
 
-    public (RunResult Status, ErrInfo Info, string Message) RunTest(ITest test, string filePath, string output)
+    public FileTestOutcome RunTest(ITest test, string filePath, string output)
     {
+        var sw = Stopwatch.StartNew();
         var nm = Path.GetFileName(filePath);
-        
+        var artifacts = new ArtifactLinks();
+        var outputPdf = Path.Combine(output, nm);
+
         ErrInfo result;
+        long totalChangedPixels = 0;
+        long totalPixels = 0;
+        double maxDiffRatio = 0d;
 
         try
         {
-            result = GetTestResults(test, filePath, output);
-        } catch (Exception ex)
+            result = GetTestResults(test, filePath, output, outputPdf, artifacts, ref totalChangedPixels, ref totalPixels, ref maxDiffRatio);
+        }
+        catch (Exception ex)
         {
             result = new ErrInfo
             {
                 PdfName = nm,
                 Status = TestStatus.PdfLexerError,
-                FailureMsg = ex.Message
+                Failure = true,
+                FailureMsg = ex.Message,
+                ErrCount = 1,
+                Errs = new List<string> { ex.Message },
+                FailedPages = new List<int>()
             };
         }
-         
-        if (!existing.TryGetValue(nm, out var ei))
+
+        _existing.TryGetValue(nm, out var baseline);
+        var (runResult, message, prevStatus) = TransitionClassifier.Classify(baseline, result);
+
+        var isCleanPass = result.Status == TestStatus.Match
+            && runResult is RunResult.Match or RunResult.NewTest;
+        if (!_config.KeepOutputs && isCleanPass)
         {
-            // new file
-            return (RunResult.NewTest, result, "");
+            TryDeleteFile(outputPdf);
+        }
+        else if (File.Exists(outputPdf))
+        {
+            artifacts.CandidatePdf = MakeRelativePath(output, outputPdf);
         }
 
-        if (ei.Failure)
+        sw.Stop();
+        return new FileTestOutcome
         {
-            ei.Status = TestStatus.PdfLexerError;
-        }
-        if (ei.FailedPages != null && ei.FailedPages.Count > 0  && ei.Status == TestStatus.Match)
-        {
-            ei.Status = TestStatus.Differences;
-        }
-
-        if (ei.Status == result.Status)
-        {
-            ei.FailedPages ??= new List<int>();
-            result.FailedPages ??= new List<int>();
-            if (!ei.FailedPages.SequenceEqual(result.FailedPages))
-            {
-                if (result.ErrCount > ei.ErrCount)
-                {
-                    return (RunResult.Regression, result, "Failed pages and err count increased.");
-                }
-                if (result.FailedPages.Count < ei.FailedPages.Count)
-                {
-                    return (RunResult.Improvement, result, "Failed pages reduced.");
-                }
-                return (RunResult.Regression, result, "Failed pages changed.");
-            }
-
-            if (result.ErrCount > ei.ErrCount)
-            {
-                return (RunResult.MatchErrorIncrease, result, "Error count increased");
-            } else if (result.ErrCount < ei.ErrCount)
-            {
-                return (RunResult.Improvement, result, "Error count decreased");
-            }
-
-            return (RunResult.Match, result, "");
-        }
-
-        if (result.Status > ei.Status)
-        {
-            return (RunResult.Improvement, result, $"Status to {result.Status} from {ei.Status}");
-        } else if (result.Status < ei.Status)
-        {
-            return (RunResult.Regression, result, $"Status to {result.Status} from {ei.Status}");
-        }
-
-        return (RunResult.Match, result, "");
+            Suite = _config.Suite,
+            PdfName = nm,
+            InputPath = filePath,
+            RunResult = runResult,
+            PreviousStatus = prevStatus,
+            Info = result,
+            Message = message,
+            DurationMs = sw.ElapsedMilliseconds,
+            ChangedPixels = totalChangedPixels,
+            TotalPixels = totalPixels,
+            DiffRatio = maxDiffRatio,
+            Artifacts = artifacts
+        };
     }
 
-    private ErrInfo GetTestResults(ITest test, string filePath, string output)
+    private ErrInfo GetTestResults(
+        ITest test,
+        string filePath,
+        string output,
+        string outputPdf,
+        ArtifactLinks artifacts,
+        ref long totalChangedPixels,
+        ref long totalPixels,
+        ref double maxDiffRatio)
     {
-        var results = new TestResults("");
         var nm = Path.GetFileName(filePath);
-        var outputPdf = Path.Combine(output, nm);
-
-        var thisRun = new ErrInfo { PdfName = nm };
+        var thisRun = new ErrInfo
+        {
+            PdfName = nm,
+            FailedPages = new List<int>(),
+            Errs = new List<string>()
+        };
 
         try
         {
             var (errs, errcnt) = test.RunTest(filePath, outputPdf);
-            thisRun.Errs = errs;
+            thisRun.Errs = errs ?? new List<string>();
             thisRun.ErrCount = errcnt;
         }
         catch (PdfLexerPasswordException)
@@ -161,96 +119,216 @@ internal class TestRunner
         }
         catch (NotSupportedException ex)
         {
-            // for compressed object streams
-            if (ex.Message.Contains("encryption"))
+            if (ex.Message.Contains("encryption", StringComparison.OrdinalIgnoreCase))
             {
                 thisRun.Status = TestStatus.PdfLexerSkip;
                 thisRun.FailureMsg = "NotSupportedException - encryption";
-            } else
+            }
+            else
             {
                 thisRun.Status = TestStatus.PdfLexerError;
+                thisRun.Failure = true;
                 thisRun.FailureMsg = ex.Message;
             }
-            
             return thisRun;
         }
         catch (Exception ex)
         {
             thisRun.Status = TestStatus.PdfLexerError;
+            thisRun.Failure = true;
             thisRun.FailureMsg = ex.Message;
             return thisRun;
         }
 
+        var bn = Path.GetFileNameWithoutExtension(filePath);
+        var comparer = new Compare(
+            Path.Combine(output, bn),
+            _config.Ppp,
+            new CompareArtifactOptions { SaveVisualDiffArtifacts = true });
+        var pgs = comparer.CompareAllPages(filePath, outputPdf, _config.CompareMode);
 
-        thisRun.Errs ??= new List<string>();
+        var changedPages = new List<int>();
+        var pagesToDump = new List<int>();
+        var hasBaselinePdfiumError = false;
+        var hasCandidateFailure = false;
+        string? firstPdfiumError = null;
 
-        bool changes = false;
-
-        
-        using var fb = PdfDocument.Open(File.ReadAllBytes(filePath));
-        using var fc = PdfDocument.Open(File.ReadAllBytes(outputPdf));
-
-        var comparer = new Compare(Path.Combine(output, Path.GetFileNameWithoutExtension(filePath)), 1);
-        var pgs = comparer.CompareAllPages(filePath, outputPdf);
-        var changedpages = new List<int>();
         for (var i = 0; i < pgs.Count; i++)
         {
             var pg = pgs[i];
-            if (pg.HadChanges)
+            totalChangedPixels += pg.ChangedPixels;
+            totalPixels += pg.TotalPixels;
+            if (pg.DiffRatio > maxDiffRatio)
             {
-                if (pg.Type == ChangeType.ErrorBaseline)
-                {
-                    thisRun.Status = TestStatus.PdfiumError; 
-                    results.Log($"[{nm}] pdfium failed to open pg on baseline{i}");
-                }
-                else
-                {
-                    changes = true;
-                    changedpages.Add(i);
-                    results.Log($"[{nm}] failed pg {i} -> {pg.Type.ToString()}");
+                maxDiffRatio = pg.DiffRatio;
+            }
 
+            if (!pg.HadChanges)
+            {
+                continue;
+            }
 
-                    // pdfium seems slow to unlock
-                    var start = DateTime.UtcNow;
-                    while (DateTime.UtcNow - start < TimeSpan.FromSeconds(5))
-                    {
-                        try
-                        {
-                            using (Stream stream = new FileStream(filePath, FileMode.Open)) { }
-                            using (Stream stream = new FileStream(outputPdf, FileMode.Open)) { }
-                            break;
-                        }
-                        catch { Thread.Sleep(25); }
-                    }
+            if (pg.Type == ChangeType.ErrorBaseline)
+            {
+                hasBaselinePdfiumError = true;
+                firstPdfiumError ??= pg.Error ?? $"PDFium baseline error on page {i}.";
+                continue;
+            }
 
+            hasCandidateFailure = true;
+            changedPages.Add(i);
 
-                    var bn = Path.GetFileNameWithoutExtension(filePath);
-                    using var fco = File.Create(Path.Combine(output, $"{bn}_c{i}.txt"));
+            if (!string.IsNullOrEmpty(pg.DiffImage))
+            {
+                artifacts.DiffImages.Add(MakeRelativePath(output, pg.DiffImage));
+            }
+            if (!string.IsNullOrEmpty(pg.BaselineImage))
+            {
+                artifacts.BaselineImages.Add(MakeRelativePath(output, pg.BaselineImage));
+            }
+            if (!string.IsNullOrEmpty(pg.CandidateImage))
+            {
+                artifacts.CandidateImages.Add(MakeRelativePath(output, pg.CandidateImage));
+            }
+            if (!string.IsNullOrEmpty(pg.OverlayImage))
+            {
+                artifacts.OverlayImages.Add(MakeRelativePath(output, pg.OverlayImage));
+            }
 
-                    DumpPageContent(fc, i, fco);
-                    using var fbo = File.Create(Path.Combine(output, $"{bn}_b{i}.txt"));
-
-                    DumpPageContent(fb, i, fbo);
-                    using var fbr = File.Create(Path.Combine(output, $"{bn}_b{i}_raw.txt"));
-                    DumpRawPageContent(fb, i, fbr);
-                }
+            if (pg.Type is ChangeType.ChangesFound or ChangeType.MissingCandidate or ChangeType.MissingBaseline)
+            {
+                pagesToDump.Add(i);
+            }
+            else if (!string.IsNullOrEmpty(pg.Error))
+            {
+                thisRun.Errs.Add(pg.Error);
+                thisRun.FailureMsg ??= pg.Error;
             }
         }
 
-        if (thisRun.Status != TestStatus.PdfiumError)
+        if (pagesToDump.Count > 0)
         {
-            thisRun.Status = changes ? TestStatus.Differences : TestStatus.Match;
+            DumpChangedPagesLazily(filePath, outputPdf, output, bn, pagesToDump, artifacts, thisRun);
         }
-        thisRun.FailedPages = changedpages;
+
+        if (hasCandidateFailure)
+        {
+            thisRun.Status = TestStatus.Differences;
+        }
+        else if (hasBaselinePdfiumError)
+        {
+            thisRun.Status = TestStatus.PdfiumError;
+            thisRun.FailureMsg ??= firstPdfiumError;
+        }
+        else
+        {
+            thisRun.Status = TestStatus.Match;
+        }
+
+        thisRun.FailedPages = changedPages;
         return thisRun;
     }
 
-    void DumpPageContent(PdfDocument doc, int pg, Stream output)
+    internal static void DumpChangedPagesLazily(
+        string baselinePdfPath,
+        string candidatePdfPath,
+        string outputDir,
+        string baseName,
+        IReadOnlyList<int> pageIndices,
+        ArtifactLinks artifacts,
+        ErrInfo errInfo)
+    {
+        PdfDocument? fb = null;
+        PdfDocument? fc = null;
+        try
+        {
+            try
+            {
+                fb = PdfDocument.Open(File.ReadAllBytes(baselinePdfPath));
+            }
+            catch (Exception ex)
+            {
+                errInfo.Errs?.Add($"Baseline dump open failed: {ex.Message}");
+            }
+
+            try
+            {
+                if (File.Exists(candidatePdfPath))
+                {
+                    fc = PdfDocument.Open(File.ReadAllBytes(candidatePdfPath));
+                }
+            }
+            catch (Exception ex)
+            {
+                errInfo.Errs?.Add($"Candidate dump open failed: {ex.Message}");
+            }
+
+            foreach (var pageIndex in pageIndices)
+            {
+                if (fc != null)
+                {
+                    var candPath = Path.Combine(outputDir, $"{baseName}_c{pageIndex}.txt");
+                    using (var fco = File.Create(candPath))
+                    {
+                        DumpPageContent(fc, pageIndex, fco);
+                    }
+                    artifacts.CandidateContentDumps.Add(MakeRelativePath(outputDir, candPath));
+                }
+
+                if (fb != null)
+                {
+                    var basePath = Path.Combine(outputDir, $"{baseName}_b{pageIndex}.txt");
+                    using (var fbo = File.Create(basePath))
+                    {
+                        DumpPageContent(fb, pageIndex, fbo);
+                    }
+                    artifacts.BaselineContentDumps.Add(MakeRelativePath(outputDir, basePath));
+
+                    var rawPath = Path.Combine(outputDir, $"{baseName}_b{pageIndex}_raw.txt");
+                    using (var fbr = File.Create(rawPath))
+                    {
+                        DumpRawPageContent(fb, pageIndex, fbr);
+                    }
+                    artifacts.RawContentDumps.Add(MakeRelativePath(outputDir, rawPath));
+                }
+            }
+        }
+        finally
+        {
+            fb?.Dispose();
+            fc?.Dispose();
+        }
+    }
+
+    internal static string MakeRelativePath(string rootDir, string filePath)
+    {
+        try
+        {
+            return Path.GetRelativePath(rootDir, filePath).Replace('\\', '/');
+        }
+        catch
+        {
+            return filePath;
+        }
+    }
+
+    internal static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static void DumpPageContent(PdfDocument doc, int pg, Stream output)
     {
         if (doc.Pages.Count <= pg) { return; }
-        // using var str = doc.Pages[pg].Contents.First().Contents.GetDecodedStream();
-        // str.CopyTo(output);
-        // return;
         var scanner = new PageContentScanner(doc.Context, doc.Pages[pg]);
         while (scanner.Advance())
         {
@@ -260,7 +338,7 @@ internal class TestRunner
         }
     }
 
-    void DumpRawPageContent(PdfDocument doc, int pg, Stream output)
+    private static void DumpRawPageContent(PdfDocument doc, int pg, Stream output)
     {
         if (doc.Pages == null || doc.Pages.Count <= pg) { return; }
         var page = doc.Pages[pg];
@@ -289,4 +367,3 @@ internal class TestRunner
         }
     }
 }
-

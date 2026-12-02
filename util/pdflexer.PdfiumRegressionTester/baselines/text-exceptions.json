@@ -1,0 +1,207 @@
+{
+  "schemaVersion": 1,
+  "skips": [
+    {
+      "pdf": "__bug1260585.pdf",
+      "category": "pdfium-limitation",
+      "reason": "PDFium character spacing appears wrong for this document."
+    },
+    {
+      "pdf": "__bug878194.pdf",
+      "category": "pdfium-limitation",
+      "reason": "PDFium omits some stacked French text, possibly deduplicating internally."
+    },
+    {
+      "pdf": "__aboutstacks.pdf",
+      "category": "temp-suppression",
+      "reason": "PDFium does not read composite TrueType with post table; targeted test coverage needed."
+    },
+    {
+      "pdf": "__issue1127.pdf",
+      "category": "pdfium-limitation",
+      "reason": "PDFium character spacing issues."
+    },
+    {
+      "pdf": "__issue1658.pdf",
+      "category": "temp-suppression",
+      "reason": "Embedded Type1 PostScript font support pending."
+    },
+    {
+      "pdf": "__issue1687.pdf",
+      "category": "pdfium-limitation",
+      "reason": "Malformed ToUnicode values with valid TrueType PostScript name; PDFium uses ToUnicode."
+    },
+    {
+      "pdf": "__bug1292316.pdf",
+      "category": "temp-suppression",
+      "reason": "Unembedded font without width info; Adobe/PDFium infer glyph metrics causing downstream spacing differences."
+    },
+    {
+      "pdf": "__bug1443140.pdf",
+      "category": "malformed-pdf",
+      "reason": "Corrupt page with heavy data noise and potential Type1C CFF misreads."
+    },
+    {
+      "pdf": "__issue1536.pdf",
+      "category": "malformed-pdf",
+      "reason": "Malformed PDF that fails to open in Adobe Reader and exhibits text differences."
+    },
+    {
+      "pdf": "__issue2829.pdf",
+      "category": "temp-suppression",
+      "reason": "Vertical font extraction support pending."
+    },
+    {
+      "pdf": "__issue12533.pdf",
+      "category": "pdfium-limitation",
+      "reason": "PDFium spacing differs from Adobe Reader and PdfLexer."
+    },
+    {
+      "pdf": "__issue12714.pdf",
+      "category": "pdfium-limitation",
+      "reason": "PDFium spacing differs from Adobe Reader and PdfLexer (page 1 has BG1 UCS)."
+    },
+    {
+      "pdf": "__fit11-talk.pdf",
+      "category": "pdfium-limitation",
+      "reason": "PDFium spacing differs from Adobe Reader and PdfLexer."
+    },
+    {
+      "pdf": "__issue2627.pdf",
+      "category": "malformed-pdf",
+      "reason": "No glyph info to extract; minor differences from PDFium."
+    },
+    {
+      "pdf": "__issue11678.pdf",
+      "category": "malformed-pdf",
+      "reason": "Adobe Reader cannot open page due to structural issues."
+    }
+  ],
+  "ignores": [
+    {
+      "pdf": "__bug766138.pdf",
+      "category": "accepted-difference",
+      "reason": "Non-breaking space (U+00A0) ignored by PDFium.",
+      "baselineIgnores": [],
+      "candidateIgnores": [160]
+    },
+    {
+      "pdf": "__aboutstacks.pdf",
+      "category": "pdfium-limitation",
+      "reason": "Control whitespace char (U+0003) ignored by PDFium.",
+      "baselineIgnores": [],
+      "candidateIgnores": [3]
+    },
+    {
+      "pdf": "__bug1354114.pdf",
+      "category": "accepted-difference",
+      "reason": "Null char (U+0000) ignored by PDFium.",
+      "baselineIgnores": [],
+      "candidateIgnores": [0]
+    },
+    {
+      "pdf": "__bug956965.pdf",
+      "category": "pdfium-limitation",
+      "reason": "Equal sign ('=') in symbolic font ignored by PDFium.",
+      "baselineIgnores": [],
+      "candidateIgnores": [61]
+    },
+    {
+      "pdf": "__bug1123803.pdf",
+      "category": "temp-suppression",
+      "reason": "Missing ToUnicode data for U+274F (10063) and whitespace differences.",
+      "baselineIgnores": [10063],
+      "candidateIgnores": [0, 12288]
+    },
+    {
+      "pdf": "__bug1142033.pdf",
+      "category": "malformed-pdf",
+      "reason": "Document lacks Unicode mappings for several glyphs.",
+      "baselineIgnores": [68, 67, 50, 4018, 3968],
+      "candidateIgnores": [3, 9234, 3958]
+    },
+    {
+      "pdf": "__issue1629.pdf",
+      "category": "pdfium-limitation",
+      "reason": "Control/pound character (2) emitted by PdfLexer.",
+      "baselineIgnores": [],
+      "candidateIgnores": [2]
+    },
+    {
+      "pdf": "__issue1133.pdf",
+      "category": "accepted-difference",
+      "reason": "Em space (U+2003 / 8195) ignored by PDFium.",
+      "baselineIgnores": [],
+      "candidateIgnores": [8195]
+    },
+    {
+      "pdf": "__issue1317.pdf",
+      "category": "temp-suppression",
+      "reason": "Merged duplicate entries: hyphen/misc symbols and Omega Unicode mapping review (937/1120).",
+      "baselineIgnores": [937],
+      "candidateIgnores": [173, 1120, 8208]
+    },
+    {
+      "pdf": "__issue1257.pdf",
+      "category": "pdfium-limitation",
+      "reason": "Symbol codepoint 2 unread by PDFium.",
+      "baselineIgnores": [],
+      "candidateIgnores": [2]
+    },
+    {
+      "pdf": "__issue6238.pdf",
+      "category": "pdfium-limitation",
+      "reason": "Merged duplicate entries: soft hyphen (173) unread by PDFium.",
+      "baselineIgnores": [],
+      "candidateIgnores": [173]
+    },
+    {
+      "pdf": "__issue7496.pdf",
+      "category": "accepted-difference",
+      "reason": "Automatic ligature splitting differences (fi/fl).",
+      "baselineIgnores": [102, 105],
+      "candidateIgnores": [64259, 64256, 2]
+    },
+    {
+      "pdf": "__issue4883.pdf",
+      "category": "accepted-difference",
+      "reason": "Merged duplicate entries: different hyphen/tab characters deduplicated by PDFium.",
+      "baselineIgnores": [],
+      "candidateIgnores": [9, 173, 8208]
+    },
+    {
+      "pdf": "__fips197.pdf",
+      "category": "temp-suppression",
+      "reason": "Whitespace/hyphen differences and Type1 Base14 font test coverage needed.",
+      "baselineIgnores": [],
+      "candidateIgnores": [9, 173, 91, 93, 175]
+    },
+    {
+      "pdf": "__issue12402.pdf",
+      "category": "accepted-difference",
+      "reason": "Non-breaking space (U+00A0) difference.",
+      "baselineIgnores": [160],
+      "candidateIgnores": []
+    },
+    {
+      "pdf": "__geothermal.pdf",
+      "category": "pdfium-limitation",
+      "reason": "Graph text labels ignored by PDFium.",
+      "baselineIgnores": [],
+      "candidateIgnores": [
+        74, 100, 71, 112, 79, 105, 108, 84, 115, 73, 86, 114, 72, 83, 116, 76, 101,
+        66, 99, 48, 46, 49, 51, 80, 68, 111, 109, 110, 97, 40, 69, 67, 70, 56, 44,
+        61, 98, 53, 50, 102, 54, 55, 57, 176, 8211, 107, 121, 52, 58, 77, 104, 103,
+        81, 65, 82, 169, 41, 87, 117, 120, 78, 119, 8805, 8804, 118, 85, 186, 38,
+        122, 89, 75
+      ]
+    },
+    {
+      "pdf": "__gesamt.pdf",
+      "category": "accepted-difference",
+      "reason": "Non-breaking space (U+00A0) difference.",
+      "baselineIgnores": [160],
+      "candidateIgnores": []
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+# Curated fast git-tracked smoke suite across quicksave, rebuild, dedup, model-rebuild, merge, text, and semantic
+clippath.pdf
+asciihexdecode.pdf
+IdentityToUnicodeMap_charCodeOf.pdf
+issue4461.pdf
+bug850854.pdf
+bug878026.pdf
+file_url_link.pdf
+annotation-border-styles.pdf
+annotation-freetext.pdf
+annotation-highlight.pdf
+alphatrans.pdf
+ShowText-ShadingPattern.pdf
+TrueType_without_cmap.pdf

@@ -12,7 +12,6 @@ internal class QuickSave : ITest
         // add page and save existing doc -> uses logic for saving existing doc
         var pg = doc.AddPage();
         var modified = doc.Save();
-        File.WriteAllBytes(outputPath, modified);
 
         // open and remove added page to keep results identical with baseline and save
         // as output -> uses existing save again

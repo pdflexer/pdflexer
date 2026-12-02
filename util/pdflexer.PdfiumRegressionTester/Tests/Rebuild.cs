@@ -29,8 +29,7 @@ internal class Rebuild : ITest
     static PdfPage ReWriteStream(PdfDocument doc, PdfPage page)
     {
         var scanner = new PageContentScanner(doc.Context, page);
-        var ms = new MemoryStream();
-        var fl = new ZLibLexerStream();
+        using var fl = new ZLibLexerStream();
 
         while (scanner.Advance())
         {

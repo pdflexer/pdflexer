@@ -1,509 +1,540 @@
-﻿using Microsoft.Extensions.Logging;
+﻿using System.Diagnostics;
+using System.Text;
+using Microsoft.Extensions.Logging;
 using PDFiumCore;
 using PdfLexer;
 using PdfLexer.Content;
 using PdfLexer.DOM;
 using PdfLexer.Fonts;
-using System.Text;
+using pdflexer.PdfiumRegressionTester.Tests;
 
-namespace pdflexer.PdfiumRegressionTester
+namespace pdflexer.PdfiumRegressionTester;
+
+internal class CharInfo
 {
-    internal class IgnoreSetup
+    public float X { get; set; }
+    public float Y { get; set; }
+    public char C { get; set; }
+    public uint Cp { get; set; }
+    public float Llx { get; set; }
+    public float Lly { get; set; }
+    public float Urx { get; set; }
+    public float Ury { get; set; }
+    public string Font { get; set; } = string.Empty;
+}
+
+internal sealed class SpatialCharIndex<T>
+{
+    private const float CellSize = 5.0f;
+    private readonly Dictionary<(int CellX, int CellY), List<T>> _cells = new();
+    private readonly Func<T, float> _getX;
+    private readonly Func<T, float> _getY;
+
+    public SpatialCharIndex(Func<T, float> getX, Func<T, float> getY)
     {
-        public List<int> BaselineIgnores { get; set; } = new();
-        public List<int> CandidateIgnores { get; set; } = new();
+        _getX = getX;
+        _getY = getY;
     }
 
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE1006:Naming Styles")]
-    internal class CharInfo
+    public void Add(T item)
     {
-        public float x { get; set; }
-        public float y { get; set; }
-        public char c { get; set; }
-        public uint cp { get; set; }
-        public float llx { get; set; }
-        public float lly { get; set; }
-        public float urx { get; set; }
-        public float ury { get; set; }
-        public string Font { get; set; } = null!;
-
-    }
-    
-    internal class TextTests
-    {
-        internal static List<string> skip = new List<string>
+        var x = _getX(item);
+        var y = _getY(item);
+        if (!float.IsFinite(x) || !float.IsFinite(y))
         {
-            "__bug1260585.pdf.pdf", // pdfium spacing seems wrong
-            "__bug878194.pdf.pdf", // pdfium doesn't extract some stacked french text, maybe deduping internally?
-            "__aboutstacks.pdf.pdf", // pdfium doesn't read composite truetype with post table, need to add test coverage here though
-            "__issue1127.pdf.pdf", // pdfium has spacing issues
-            "__issue1658.pdf.pdf", // type1 ps embedded TODO
-            "__issue1687.pdf.pdf", // bad tounicode values, good truetype ps name, pdfium uses to unicode
-            "__bug1292316.pdf.pdf", // unembedded font without width info written, adobe / pdfium knows glyph metrics somehow and glyphs use up space
-                                    // we don't read so causes subsequent text to be off, TODO determine
-            "__bug1443140.pdf.pdf", // some potential misreads on typ1c CFF but corrupt page has a ton of data noise
-            "__issue1536.pdf.pdf", // differences and doesn't open in adobe
-            "__issue2829.pdf.pdf", // TODO vert. font
-            "__issue12533.pdf.pdf", // pdfium spacing off from adobe / pdflexer
-            "__issue12714.pdf.pdf", // pdfium spacing off from adobe / pdflexer first page has BG1 UCS though
-            "__fit11-talk.pdf.pdf", // pdfium spacing off from adobe / pdflexer
-            "__issue2627.pdf.pdf", // no glyph info to extract, some minor differences from pdfium
-            "__issue11678.pdf.pdf", // adobe won't open page with issues
-        };
-        internal static Dictionary<string, IgnoreSetup> ignoreMap = new Dictionary<string, IgnoreSetup>
-        {
-            ["__bug766138.pdf.pdf"] = new IgnoreSetup
-            {
-                CandidateIgnores = new List<int> { 160 } // whitespace char ignored by pdfium
-            },
-            ["__aboutstacks.pdf.pdf"] = new IgnoreSetup
-            {
-                CandidateIgnores = new List<int> { 3 } // whitespace char ignored by pdfium
-            },
-            ["__bug1354114.pdf.pdf"] = new IgnoreSetup
-            {
-                CandidateIgnores = new List<int> { 0 }
-            },
-            ["__bug956965.pdf.pdf"] = new IgnoreSetup
-            {
-                CandidateIgnores = new List<int> { 61 } // equal sign in font ignored by pdfium, maybe symbolic?
-            },
-            ["__bug1123803.pdf.pdf"] = new IgnoreSetup
-            {
-                BaselineIgnores = new List<int> { 10063 }, // pdflexer extract fails with missing tounicode data TODO
-                CandidateIgnores = new List<int> { 0, 12288 } // 10063 from above and then a whitespace char
-            },
-            ["__bug1142033.pdf.pdf"] = new IgnoreSetup
-            {
-                BaselineIgnores = new List<int> { 68, 67, 50, 4018, 3968 }, // no unicode mapping in doc
-                CandidateIgnores = new List<int> { 3, 9234, 3958 } //
-            },
-            ["__issue1629.pdf.pdf"] = new IgnoreSetup
-            {
-                CandidateIgnores = new List<int> { 2 } // pound char
-            },
-            ["__issue1133.pdf.pdf"] = new IgnoreSetup
-            {
-                CandidateIgnores = new List<int> { 8195 } // pound char
-            },
-            ["__issue1317.pdf.pdf"] = new IgnoreSetup
-            {
-                CandidateIgnores = new List<int> { 173, 8208 } // misc symbols not returned
-            },
-            ["__issue1317.pdf.pdf"] = new IgnoreSetup
-            {
-                BaselineIgnores = new List<int> { 937 },
-                CandidateIgnores = new List<int> { 1120 } // TODO: review omega unicode mappings
-            },
-            ["__issue1257.pdf.pdf"] = new IgnoreSetup
-            {
-                CandidateIgnores = new List<int> { 2 } // unread symbol pdfium
-            },
-            ["__issue6238.pdf.pdf"] = new IgnoreSetup
-            {
-                CandidateIgnores = new List<int> { 173 } // unread symbol pdfium
-            },
-            ["__issue6238.pdf.pdf"] = new IgnoreSetup
-            {
-                CandidateIgnores = new List<int> { 173 } // unread symbol pdfium
-            },
-            ["__issue7496.pdf.pdf"] = new IgnoreSetup
-            {
-                CandidateIgnores = new List<int> { 64259, 64256, 2 }, // auto ligature splitting,
-                BaselineIgnores = new List<int> { 102, 105 }
-            },
-            ["__issue4883.pdf.pdf"] = new IgnoreSetup
-            {
-                CandidateIgnores = new List<int> { 9, 173, 8208 }, // different hyphen types pdfium dedups
-            },
-            ["__fips197.pdf.pdf"] = new IgnoreSetup
-            {
-                CandidateIgnores = new List<int> { 9, 173, 91, 93, 175 }, // whitespace / hyphens, TODO: type1 using base14, need test coverage
-            },
-            ["__issue4883.pdf.pdf"] = new IgnoreSetup
-            {
-                CandidateIgnores = new List<int> { 173 }, //  hyphen
-            },
-            ["__issue12402.pdf.pdf"] = new IgnoreSetup
-            {
-                BaselineIgnores = new List<int> { 160 }, //  whitespace
-            },
-            ["__geothermal.pdf.pdf"] = new IgnoreSetup
-            {
-                CandidateIgnores = new List<int> { 74, 100, 71, 112, 79, 105, 108, 84, 115, 73, 86, 114, 72, 83, 116, 76, 101, 66, 99, 48, 46, 49, 51, 80, 68, 111, 109, 110, 97, 40, 69, 67, 70, 56, 44, 61, 98, 53, 50, 102, 54, 55, 57, 176, 8211, 107, 121, 52, 58, 77, 104, 103, 81, 65, 82, 169, 41, 87, 117, 120, 78, 119, 8805, 8804, 118, 85, 186, 38, 122, 89, 75 },
-                //  bunch of data from graphs pdfium ignores
-            },
-            ["__gesamt.pdf.pdf"] = new IgnoreSetup
-            {
-                BaselineIgnores = new List<int> { 160 }, //  whitespace
-            },
-
-        };
-        private ILogger _logger;
-        public TextTests(ILogger logger)
-        {
-            _logger = logger;
-            fpdfview.FPDF_InitLibrary();
+            return;
         }
 
-        public bool RunOne(string pdf, string output)
+        var key = ToCell(x, y);
+        if (!_cells.TryGetValue(key, out var list))
         {
-            var name = Path.GetFileName(pdf);
+            list = new List<T>(4);
+            _cells[key] = list;
+        }
+        list.Add(item);
+    }
 
-            if (skip.Contains(name)) { return true; }
+    public double NearestDistance(float x, float y, Func<T, bool>? predicate = null)
+    {
+        var (dist, _) = Nearest(x, y, predicate);
+        return dist;
+    }
 
-            ignoreMap.TryGetValue(name, out var ignores);
-            ignores ??= new IgnoreSetup();
+    public (double Dist, T? Item) Nearest(float x, float y, Func<T, bool>? predicate = null)
+    {
+        if (!float.IsFinite(x) || !float.IsFinite(y) || _cells.Count == 0)
+        {
+            return (double.MaxValue, default);
+        }
 
+        var (cx, cy) = ToCell(x, y);
+        double bestDistSq = double.MaxValue;
+        T? bestItem = default;
+
+        for (var dx = -1; dx <= 1; dx++)
+        {
+            for (var dy = -1; dy <= 1; dy++)
+            {
+                if (!_cells.TryGetValue((cx + dx, cy + dy), out var bucket))
+                {
+                    continue;
+                }
+
+                for (var i = 0; i < bucket.Count; i++)
+                {
+                    var item = bucket[i];
+                    if (predicate != null && !predicate(item))
+                    {
+                        continue;
+                    }
+
+                    var ix = _getX(item);
+                    var iy = _getY(item);
+                    var ddx = (double)x - ix;
+                    var ddy = (double)y - iy;
+                    var distSq = ddx * ddx + ddy * ddy;
+                    if (distSq < bestDistSq)
+                    {
+                        bestDistSq = distSq;
+                        bestItem = item;
+                    }
+                }
+            }
+        }
+
+        if (bestDistSq == double.MaxValue)
+        {
+            return (double.MaxValue, default);
+        }
+
+        return (Math.Sqrt(bestDistSq), bestItem);
+    }
+
+    private static (int CellX, int CellY) ToCell(float x, float y)
+    {
+        return ((int)MathF.Floor(x / CellSize), (int)MathF.Floor(y / CellSize));
+    }
+}
+
+internal class TextTests
+{
+    private readonly ILogger _logger;
+    private readonly TextExceptionStore _exceptions;
+
+    public TextTests(ILogger logger, TextExceptionStore? exceptions = null, string? dataDir = null)
+    {
+        _logger = logger;
+        PdfRuntimeInitializer.EnsurePdfiumInitialized();
+        if (exceptions != null)
+        {
+            _exceptions = exceptions;
+        }
+        else
+        {
+            var resolved = TextExceptionStore.ResolvePath(dataDir);
+            _exceptions = resolved != null
+                ? TextExceptionStore.Load(resolved)
+                : TextExceptionStore.Parse("{\"schemaVersion\":1,\"skips\":[],\"ignores\":[]}");
+        }
+    }
+
+    public bool RunOne(string pdf, string output, bool alwaysDumpOverlays = false)
+    {
+        var outcome = RunOneDetailed(pdf, output, null, alwaysDumpOverlays);
+        return outcome.Info.Status is TestStatus.Match or TestStatus.PdfLexerSkip or TestStatus.PdfiumError;
+    }
+
+    internal FileTestOutcome RunOneDetailed(
+        string pdf,
+        string output,
+        Dictionary<string, ErrInfo>? baselineMap = null,
+        bool alwaysDumpOverlays = false)
+    {
+        var sw = Stopwatch.StartNew();
+        Directory.CreateDirectory(output);
+
+        var name = Path.GetFileName(pdf);
+        var baseName = Path.GetFileNameWithoutExtension(name);
+        var artifacts = new ArtifactLinks();
+        var info = new ErrInfo
+        {
+            PdfName = name,
+            Errs = new List<string>(),
+            FailedPages = new List<int>()
+        };
+
+        if (_exceptions.Skips.TryGetValue(name, out var skipEntry))
+        {
+            info.Status = TestStatus.PdfLexerSkip;
+            info.FailureMsg = $"{skipEntry.Category}: {skipEntry.Reason}";
+            info.Category = skipEntry.Category;
+            info.Reason = skipEntry.Reason;
+            return FinalizeOutcome(pdf, info, baselineMap, sw, artifacts);
+        }
+
+        _exceptions.Ignores.TryGetValue(name, out var ignores);
+        ignores ??= new IgnoreSetup();
+
+        try
+        {
+            using var ctx = new ParsingContext(new ParsingOptions { MaxErrorRetention = 10, ThrowOnErrors = false });
             using var doc = PdfDocument.Open(File.ReadAllBytes(pdf));
+            info.Errs = ctx.ParsingErrors.ToList();
+            info.ErrCount = ctx.ErrorCount;
 
-            using var doc2 = PdfDocument.Create();
-
-            var d = new Scope();
+            using var docScope = new Scope();
             var pdoc = fpdfview.FPDF_LoadDocument(pdf, null);
             if (pdoc == null)
             {
-                _logger.LogWarning("[{PdfName}] PDFium failure: {Error}", name, fpdfview.FPDF_GetLastError());
-                return true;
+                var err = fpdfview.FPDF_GetLastError();
+                _logger.LogWarning("[{PdfName}] PDFium failure: {Error}", name, err);
+                info.Status = TestStatus.PdfiumError;
+                info.FailureMsg = $"PDFium failed to open document: {err}";
+                return FinalizeOutcome(pdf, info, baselineMap, sw, artifacts);
             }
-            d.Add(() => fpdfview.FPDF_CloseDocument(pdoc));
+            docScope.Add(() => fpdfview.FPDF_CloseDocument(pdoc));
 
+            var pdfiumPageCount = fpdfview.FPDF_GetPageCount(pdoc);
             var baseValues = new HashSet<uint>();
-
             var candValues = new HashSet<uint>();
+            var pageOverlayRecords = new List<PageOverlayData>();
 
             var success = true;
             var pi = 1;
+            var font = Standard14Font.GetTimesRoman();
+
             foreach (var page in doc.Pages)
             {
-                var pg = doc2.AddPage();
-                pg.MediaBox.URx = 500;
-                pg.MediaBox.URy = 200;
-                pg.MediaBox = page.MediaBox;
-
-                var form = XObjForm.FromPage(page);
-
-                var font = Standard14Font.GetTimesRoman();
-                using var writer = pg.GetWriter();
-                writer.Form(form)
-                      .SetStrokingRGB(0, 255, 0);
-
-                var words = new SimpleWordScanner(doc.Context, page);
-                while (words.Advance())
+                var pageIndex = pi - 1;
+                if (pageIndex >= pdfiumPageCount)
                 {
-                    var word = words.CurrentWord;
-                    var bb = words.GetWordBoundingBox();
-                    writer
-                      .LineWidth(0.5)
-                      .Rect(bb.LLx, bb.LLy, bb.Width(), bb.Height())
-                      .Stroke();
+                    info.Status = TestStatus.Differences;
+                    info.FailedPages.Add(pageIndex);
+                    info.Errs.Add($"Page {pi} missing in PDFium (count {pdfiumPageCount}).");
+                    success = false;
+                    pi++;
+                    continue;
                 }
 
-                writer.SetStrokingRGB(0, 0, 0);
                 var reader = new TextScanner(doc.Context, page);
-                var lines = new List<(float x, float y, char c)>();
+                var candIndex = new SpatialCharIndex<(float x, float y, char c)>(v => v.x, v => v.y);
+                var candCharIndex = new SpatialCharIndex<CharInfo>(v => v.X, v => v.Y);
                 var unmatched = new List<(float x, float y, char c)>();
                 var chars = new Dictionary<string, CharInfo>();
+
                 while (reader.Advance())
                 {
                     var glyphChars = reader.Glyph.MultiChar ?? $"{reader.Glyph.Char}";
-
                     var rect = reader.GetCurrentBoundingBox();
-                    var (x, y) = reader.GetCurrentTextPos();
-                    // lines.Add($"{x:0.000} {y:0.000} {bb.llx:0.0} {bb.lly:0.0} {bb.urx:0.0} {bb.ury:0.0} {c}");
+                    var (dx, dy) = reader.GetCurrentTextPos();
+                    var fx = (float)dx;
+                    var fy = (float)dy;
+                    var fontName = reader.GraphicsState.FontResourceName?.Value ?? "uk";
+                    var cp = reader.Glyph.CodePoint ?? 0;
 
-                    foreach (var c in glyphChars) {
-                        if (c == '\n' || c == '\r' || c == ' ' || c == '-' || c == '\u00A0' || c == '\u0010') { continue; }
-                        // TODO build this logic into text scanner
-                        
-                        if (c == 'ﬁ' || c == (char)64257) 
+                    foreach (var c in glyphChars)
+                    {
+                        if (c == '\n' || c == '\r' || c == ' ' || c == '-' || c == '\u00A0' || c == '\u0010')
                         {
-                            lines.Add(((float)x, (float)y, 'f'));
-                            var ci = new CharInfo { c = 'f', Font = reader.GraphicsState.FontResourceName?.Value ?? "uk", 
-                                x = (float)x, y = (float)y, llx = (float)rect.LLx, lly = (float)rect.LLy, urx = (float)rect.URx, ury= (float)rect.URy };
-                            chars[$"{x:0.0}{y:0.0}f"] = ci;
-                            lines.Add(((float)x, (float)y, 'i'));
-                            ci = new CharInfo
-                            {
-                                c = 'l',
-                                Font = reader.GraphicsState.FontResourceName?.Value ?? "uk",
-                                x = (float)x,
-                                y = (float)y,
-                                llx = (float)rect.LLx,
-                                lly = (float)rect.LLy,
-                                urx = (float)rect.URx,
-                                ury = (float)rect.URy
-                            };
-                            chars[$"{x:0.0}{y:0.0}i"] = ci;
+                            continue;
+                        }
+
+                        if (c == 'ﬁ' || c == (char)64257)
+                        {
+                            AddCandidateChar(fx, fy, 'f', fontName, cp, rect, candIndex, candCharIndex, chars);
+                            AddCandidateChar(fx, fy, 'i', fontName, cp, rect, candIndex, candCharIndex, chars);
                         }
                         else if (c == '\uFB02')
                         {
-                            lines.Add(((float)x, (float)y, 'f'));
-                            var ci =  new CharInfo
-                            {
-                                c = 'f',
-                                Font = reader.GraphicsState.FontResourceName?.Value ?? "uk",
-                                x = (float)x,
-                                y = (float)y,
-                                llx = (float)rect.LLx,
-                                lly = (float)rect.LLy,
-                                urx = (float)rect.URx,
-                                ury = (float)rect.URy
-                            }; ;
-                            chars[$"{x:0.0}{y:0.0}f"] = ci;
-                            lines.Add(((float)x, (float)y, 'l'));
-                            ci = new CharInfo
-                            {
-                                c = 'l',
-                                Font = reader.GraphicsState.FontResourceName?.Value ?? "uk",
-                                x = (float)x,
-                                y = (float)y,
-                                llx = (float)rect.LLx,
-                                lly = (float)rect.LLy,
-                                urx = (float)rect.URx,
-                                ury = (float)rect.URy
-                            };
-                            chars[$"{x:0.0}{y:0.0}l"] = ci;
+                            AddCandidateChar(fx, fy, 'f', fontName, cp, rect, candIndex, candCharIndex, chars);
+                            AddCandidateChar(fx, fy, 'l', fontName, cp, rect, candIndex, candCharIndex, chars);
                         }
                         else
                         {
-                            lines.Add(((float)x, (float)y, c));
-                            var ci = new CharInfo
-                            {
-                                c = c,
-                                Font = reader.GraphicsState.FontResourceName?.Value ?? "uk",
-                                x = (float)x,
-                                y = (float)y,
-                                llx = (float)rect.LLx,
-                                lly = (float)rect.LLy,
-                                urx = (float)rect.URx,
-                                ury = (float)rect.URy,
-                                cp = reader.Glyph.CodePoint ?? 0
-                            }; ;
-                            chars[$"{x:0.0}{y:0.0}{c}"] = ci;
+                            AddCandidateChar(fx, fy, c, fontName, cp, rect, candIndex, candCharIndex, chars);
                         }
                     }
                 }
-                writer.SetStrokingRGB(255, 0, 0);
 
-                var d2 = new Scope();
-                var ppg = fpdfview.FPDF_LoadPage(pdoc, pi - 1);
-                d2.Add(() => fpdfview.FPDF_ClosePage(ppg));
+                using var pageScope = new Scope();
+                var ppg = fpdfview.FPDF_LoadPage(pdoc, pageIndex);
+                if (ppg == null)
+                {
+                    info.Status = TestStatus.PdfiumError;
+                    info.FailureMsg = $"PDFium failed to load page {pi}: {fpdfview.FPDF_GetLastError()}";
+                    return FinalizeOutcome(pdf, info, baselineMap, sw, artifacts);
+                }
+                pageScope.Add(() => fpdfview.FPDF_ClosePage(ppg));
 
                 var txt = fpdf_text.FPDFTextLoadPage(ppg);
-                d2.Add(() => fpdf_text.FPDFTextClosePage(txt));
+                if (txt == null)
+                {
+                    info.Status = TestStatus.PdfiumError;
+                    info.FailureMsg = $"PDFium failed to load text page {pi}: {fpdfview.FPDF_GetLastError()}";
+                    return FinalizeOutcome(pdf, info, baselineMap, sw, artifacts);
+                }
+                pageScope.Add(() => fpdf_text.FPDFTextClosePage(txt));
 
-                var charList = chars.Select(x => x.Value).ToList();
-                var lines2 = new List<(float x, float y, char c)>();
+                var baseIndex = new SpatialCharIndex<(float x, float y, char c)>(v => v.x, v => v.y);
                 var unmatched2 = new List<(float x, float y, char c)>();
                 var chars2 = new Dictionary<string, (float x, float y, char c)>();
+                var pageAnnotations = new PageOverlayData(page);
+
                 var cnt = fpdf_text.FPDFTextCountChars(txt);
                 for (var i = 0; i < cnt; i++)
                 {
                     double llx = 0, lly = 0, urx = 0, ury = 0;
                     fpdf_text.FPDFTextGetCharBox(txt, i, ref llx, ref urx, ref lly, ref ury);
                     var c = (char)fpdf_text.FPDFTextGetUnicode(txt, i);
-                    if (c == '\n' || c == '\r' || c == ' ' || c == '-' || c == '\u0002') { continue; }
+                    if (c == '\n' || c == '\r' || c == ' ' || c == '-' || c == '\u0002')
+                    {
+                        continue;
+                    }
 
                     double x = 0, y = 0;
                     fpdf_text.FPDFTextGetCharOrigin(txt, i, ref x, ref y);
-
-                    
+                    var fx = (float)x;
+                    var fy = (float)y;
 
                     var key = $"{x:0.0}{y:0.0}{c}";
-                    if (!chars.TryGetValue(key, out var prev))
+                    if (!chars.TryGetValue(key, out _))
                     {
-                        var dist = Nearest((float)x, (float)y, c, lines);
+                        var dist = candIndex.NearestDistance(fx, fy, item => item.c == c);
                         if (dist > 0.01)
                         {
                             var ci = (int)c;
                             baseValues.Add((uint)ci);
-                            if (ignores.BaselineIgnores.Contains(ci))
+                            if (!ignores.BaselineIgnores.Contains(ci))
                             {
-                                continue;
-                            }
-                            // var nm = GetFontName(txt, i);
-                            writer
-                              .LineWidth(0.01)
-                              .Rect(llx, lly, (urx - llx), (ury - lly))
-                              .Stroke();
-                                writer.Circle(x, y, 0.05).Stroke();
-                            unmatched2.Add(((float)x, (float)y, c));
-
-                            var (dd, cc) = Nearest((float)x, (float)y, charList);
-                            if (cc != null && dd < 5)
-                            {
-                                writer.Font(font, 0.5)
-                                      .TextMove(x + 1 , y - 1)
-                                      .Text($"b:{(int)c} c:{(int)cc.c} cp: {cc.cp} cf: {cc.Font}")
-                                      .EndText();
-                            } else
-                            {
-                                writer.Font(font, 0.1)
-                                      .TextMove(x + 1, y - 1)
-                                      .Text($"b:{(int)c}")
-                                      .EndText();
+                                unmatched2.Add((fx, fy, c));
+                                var (dd, cc) = candCharIndex.Nearest(fx, fy);
+                                var label = cc != null && dd < 5
+                                    ? $"b:{(int)c} c:{(int)cc.C} cp: {cc.Cp} cf: {cc.Font}"
+                                    : $"b:{(int)c}";
+                                var fontSize = cc != null && dd < 5 ? 0.5 : 0.1;
+                                pageAnnotations.BaselineMisses.Add((llx, lly, urx - llx, ury - lly, x, y, label, fontSize));
                             }
                         }
                     }
-                    chars2[key] = ((float)x, (float)y, c);
 
-                    lines2.Add(((float)x, (float)y, c));
+                    chars2[key] = (fx, fy, c);
+                    baseIndex.Add((fx, fy, c));
                 }
 
-
-                writer.SetStrokingRGB(0, 0, 0);
                 foreach (var kvp in chars)
                 {
-                    if (!chars2.TryGetValue(kvp.Key, out var prev))
+                    if (!chars2.TryGetValue(kvp.Key, out _))
                     {
-                        var dist = Nearest(kvp.Value.x, kvp.Value.y, kvp.Value.c, lines2);
+                        var val = kvp.Value;
+                        var dist = baseIndex.NearestDistance(val.X, val.Y, item => item.c == val.C);
                         if (dist > 0.01)
                         {
-                            var ci = (int)kvp.Value.c;
-                            candValues.Add(kvp.Value.c);
-                            if (ignores.CandidateIgnores.Contains(ci))
+                            var ci = (int)val.C;
+                            candValues.Add(val.C);
+                            if (!ignores.CandidateIgnores.Contains(ci))
                             {
-                                continue;
+                                unmatched.Add((val.X, val.Y, val.C));
+                                var label = $"c:{(int)val.C} cp: {val.Cp} cf: {val.Font}";
+                                pageAnnotations.CandidateMisses.Add((val.Llx, val.Lly, val.Urx - val.Llx, val.Ury - val.Lly, val.X, val.Y, label));
                             }
-
-                            writer.LineWidth(0.05)
-                                  .Rect(kvp.Value.llx, kvp.Value.lly,
-                                    (kvp.Value.urx - kvp.Value.llx), (kvp.Value.ury - kvp.Value.lly))
-                                  .Stroke();
-
-                            writer.Circle(kvp.Value.x, kvp.Value.y, 0.1).Stroke();
-                            unmatched.Add((kvp.Value.x, kvp.Value.y, kvp.Value.c));
-                            writer.Font(font, 0.5)
-                              .TextMove(kvp.Value.x + 1, kvp.Value.y - 2)
-                              .Text($"c:{(int)kvp.Value.c} cp: {kvp.Value.cp} cf: {kvp.Value.Font}")
-                              .EndText();
                         }
-
                     }
                 }
 
-                var op = new StringBuilder();
-                foreach (var grp in unmatched.OrderBy(x => x.y).GroupBy(x => x.y))
-                {
-                    var vals = grp.OrderBy(x => x.x);
-                    foreach (var v in vals)
-                    {
-                        op.Append($"{v.x:0.0} {v.y:0.0} {(int)v.c} {v.c}\n");
-                    }
-                }
-                var result = op.ToString();
-
-                op = new StringBuilder();
-                foreach (var grp in unmatched2.OrderBy(x => x.y).GroupBy(x => x.y))
-                {
-                    var vals = grp.OrderBy(x => x.x);
-                    foreach (var v in vals)
-                    {
-                        op.Append($"{v.x:0.0} {v.y:0.0} {(int)v.c} {v.c}\n");
-                    }
-                }
-                var result2 = op.ToString();
+                var result = FormatUnmatched(unmatched);
+                var result2 = FormatUnmatched(unmatched2);
                 if (result != result2)
                 {
-                    var foc = Path.Combine(output, Path.GetFileNameWithoutExtension(name) + "_cc_" + pi + ".txt");
-                    var fob = Path.Combine(output, Path.GetFileNameWithoutExtension(name) + "_bc_" + pi + ".txt");
-                    
+                    var foc = Path.Combine(output, $"{baseName}_cc_{pi}.txt");
+                    var fob = Path.Combine(output, $"{baseName}_bc_{pi}.txt");
                     File.WriteAllText(foc, result);
                     File.WriteAllText(fob, result2);
+                    artifacts.TextDiffFiles.Add(TestRunner.MakeRelativePath(output, foc));
+                    artifacts.TextDiffFiles.Add(TestRunner.MakeRelativePath(output, fob));
+                    info.FailedPages.Add(pageIndex);
                     success = false;
                 }
+
+                pageOverlayRecords.Add(pageAnnotations);
                 pi++;
             }
 
-            if (candValues.Count > 0 || baseValues.Count > 0)
+            if (!success && (candValues.Count > 0 || baseValues.Count > 0))
             {
-                var valout = Path.Combine(output, Path.GetFileNameWithoutExtension(name) + "_values.txt");
-                File.WriteAllText(valout, "cand:\n" + string.Join(',', candValues) + "\n" + "base:\n" + string.Join(',', baseValues) + "\n");
+                var valout = Path.Combine(output, $"{baseName}_values.txt");
+                File.WriteAllText(valout, "cand:\n" + string.Join(',', candValues) + "\nbase:\n" + string.Join(',', baseValues) + "\n");
+                artifacts.TextValuesFile = TestRunner.MakeRelativePath(output, valout);
             }
 
-            if (true)
+            if (!success || alwaysDumpOverlays)
             {
-                var pdfo = Path.Combine(output, Path.GetFileNameWithoutExtension(name) + "_rects.pdf");
-                using var fs = File.Create(pdfo);
-                doc2.SaveTo(fs);
+                var pdfo = Path.Combine(output, $"{baseName}_rects.pdf");
+                WriteRectsOverlayPdf(doc, pageOverlayRecords, font, pdfo);
+                artifacts.TextRectsOverlayPdf = TestRunner.MakeRelativePath(output, pdfo);
             }
 
-            return success;
+            info.Status = success ? TestStatus.Match : TestStatus.Differences;
         }
-
-        private static unsafe string GetFontName(FpdfTextpageT page, int c)
+        catch (PdfLexerPasswordException)
         {
-            var maxChars = 20;
-            Span<byte> txt = new byte[maxChars * 2 + 1];
-
-            int flags = 0;
-            uint read = 0;
-            fixed (byte* ptrr = &txt[0])
-            {
-                read = fpdf_text.FPDFTextGetFontInfo(page, c, (IntPtr)ptrr, (uint)txt.Length, ref flags);
-            }
-            return Encoding.Unicode.GetString(txt.Slice(0, (int)read));
+            info.Status = TestStatus.PdfLexerSkip;
+            info.FailureMsg = "PdfLexerPasswordException";
         }
-        private static double Nearest(float x, float y, char cf, List<(float x, float y, char c)> others)
+        catch (NotSupportedException ex) when (ex.Message.Contains("encryption", StringComparison.OrdinalIgnoreCase))
         {
-            var d = double.MaxValue;
-            foreach (var item in others)
-            {
-                var dist = Math.Sqrt(Math.Pow(Math.Abs(x - item.x), 2) + Math.Pow(Math.Abs(y - item.y), 2));
-                if (cf == item.c && dist < d)
-                {
-                    d = dist;
-                }
-            }
-            return d;
+            info.Status = TestStatus.PdfLexerSkip;
+            info.FailureMsg = "NotSupportedException - encryption";
+        }
+        catch (Exception ex)
+        {
+            info.Status = TestStatus.PdfLexerError;
+            info.Failure = true;
+            info.FailureMsg = ex.Message;
+            info.ErrCount++;
+            info.Errs.Add(ex.Message);
         }
 
-        private static double Nearest(float x, float y, char cf, List<CharInfo> others)
-        {
-            var d = double.MaxValue;
-            foreach (var item in others)
-            {
-                var dist = Math.Sqrt(Math.Pow(Math.Abs(x - item.x), 2) + Math.Pow(Math.Abs(y - item.y), 2));
-                if (cf == item.c && dist < d)
-                {
-                    d = dist;
-                }
-            }
-            return d;
-        }
-        private static (double dist, char? c) Nearest(float x, float y, List<(float x, float y, char c)> others)
-        {
-            var d = double.MaxValue;
-            (float x, float y, char c)? c = null;
-            foreach (var item in others)
-            {
-                var dist = Math.Sqrt(Math.Pow(Math.Abs(x - item.x), 2) + Math.Pow(Math.Abs(y - item.y), 2));
-                if (dist < d)
-                {
-                    d = dist;
-                    c = item;
-                }
-            }
-            return (d, c?.c);
-        }
-
-        private static (double dist, CharInfo? c) Nearest(float x, float y, List<CharInfo> others)
-        {
-            var d = double.MaxValue;
-            CharInfo? c = null;
-            foreach (var item in others)
-            {
-                var dist = Math.Sqrt(Math.Pow(Math.Abs(x - item.x), 2) + Math.Pow(Math.Abs(y - item.y), 2));
-                if (dist < d)
-                {
-                    d = dist;
-                    c = item;
-                }
-            }
-            return (d, c);
-        }
+        return FinalizeOutcome(pdf, info, baselineMap, sw, artifacts);
     }
 
+    private static void AddCandidateChar(
+        float x,
+        float y,
+        char c,
+        string fontName,
+        uint cp,
+        PdfRect<double> rect,
+        SpatialCharIndex<(float x, float y, char c)> candIndex,
+        SpatialCharIndex<CharInfo> candCharIndex,
+        Dictionary<string, CharInfo> chars)
+    {
+        candIndex.Add((x, y, c));
+        var ci = new CharInfo
+        {
+            C = c,
+            Font = fontName,
+            X = x,
+            Y = y,
+            Llx = (float)rect.LLx,
+            Lly = (float)rect.LLy,
+            Urx = (float)rect.URx,
+            Ury = (float)rect.URy,
+            Cp = cp
+        };
+        candCharIndex.Add(ci);
+        chars[$"{x:0.0}{y:0.0}{c}"] = ci;
+    }
 
+    private static string FormatUnmatched(List<(float x, float y, char c)> items)
+    {
+        if (items.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var op = new StringBuilder();
+        foreach (var grp in items.OrderBy(x => x.y).GroupBy(x => x.y))
+        {
+            foreach (var v in grp.OrderBy(x => x.x))
+            {
+                op.Append($"{v.x:0.0} {v.y:0.0} {(int)v.c} {v.c}\n");
+            }
+        }
+        return op.ToString();
+    }
+
+    private static void WriteRectsOverlayPdf(
+        PdfDocument sourceDoc,
+        List<PageOverlayData> pageRecords,
+        IWritableFont font,
+        string outputPdf)
+    {
+        using var doc2 = PdfDocument.Create();
+        foreach (var record in pageRecords)
+        {
+            var pg = doc2.AddPage();
+            pg.MediaBox = record.SourcePage.MediaBox;
+
+            var form = XObjForm.FromPage(record.SourcePage);
+            using var writer = pg.GetWriter();
+            writer.Form(form)
+                  .SetStrokingRGB(0, 255, 0);
+
+            var words = new SimpleWordScanner(sourceDoc.Context, record.SourcePage);
+            while (words.Advance())
+            {
+                var bb = words.GetWordBoundingBox();
+                writer
+                    .LineWidth(0.5)
+                    .Rect(bb.LLx, bb.LLy, bb.Width(), bb.Height())
+                    .Stroke();
+            }
+
+            writer.SetStrokingRGB(255, 0, 0);
+            foreach (var miss in record.BaselineMisses)
+            {
+                writer.LineWidth(0.01)
+                      .Rect(miss.Llx, miss.Lly, miss.W, miss.H)
+                      .Stroke();
+                writer.Circle(miss.X, miss.Y, 0.05).Stroke();
+                writer.Font(font, miss.FontSize)
+                      .TextMove(miss.X + 1, miss.Y - 1)
+                      .Text(miss.Label)
+                      .EndText();
+            }
+
+            writer.SetStrokingRGB(0, 0, 0);
+            foreach (var miss in record.CandidateMisses)
+            {
+                writer.LineWidth(0.05)
+                      .Rect(miss.Llx, miss.Lly, miss.W, miss.H)
+                      .Stroke();
+                writer.Circle(miss.X, miss.Y, 0.1).Stroke();
+                writer.Font(font, 0.5)
+                      .TextMove(miss.X + 1, miss.Y - 2)
+                      .Text(miss.Label)
+                      .EndText();
+            }
+        }
+
+        using var fs = File.Create(outputPdf);
+        doc2.SaveTo(fs);
+    }
+
+    private static FileTestOutcome FinalizeOutcome(
+        string pdf,
+        ErrInfo info,
+        Dictionary<string, ErrInfo>? baselineMap,
+        Stopwatch sw,
+        ArtifactLinks artifacts)
+    {
+        sw.Stop();
+        ErrInfo? baseline = null;
+        baselineMap?.TryGetValue(info.PdfName, out baseline);
+        var (runResult, message, prevStatus) = TransitionClassifier.Classify(baseline, info);
+        return new FileTestOutcome
+        {
+            Suite = "text",
+            PdfName = info.PdfName,
+            InputPath = pdf,
+            RunResult = runResult,
+            PreviousStatus = prevStatus,
+            Info = info,
+            Message = message,
+            DurationMs = sw.ElapsedMilliseconds,
+            Artifacts = artifacts
+        };
+    }
+
+    private sealed class PageOverlayData
+    {
+        public PdfPage SourcePage { get; }
+        public List<(double Llx, double Lly, double W, double H, double X, double Y, string Label, double FontSize)> BaselineMisses { get; } = new();
+        public List<(double Llx, double Lly, double W, double H, double X, double Y, string Label)> CandidateMisses { get; } = new();
+
+        public PageOverlayData(PdfPage sourcePage)
+        {
+            SourcePage = sourcePage;
+        }
+    }
 }

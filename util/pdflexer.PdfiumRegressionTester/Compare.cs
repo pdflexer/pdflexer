@@ -4,17 +4,39 @@ using SixLabors.ImageSharp.PixelFormats;
 
 namespace pdflexer.PdfiumRegressionTester;
 
+public sealed class CompareArtifactOptions
+{
+    public bool SaveVisualDiffArtifacts { get; init; }
+}
+
 public class Compare
 {
+    private const int Delta = 2;
+    private const int MaxRenderDimension = 16384;
+    private const long MaxRenderPixels = 64_000_000L;
+    private const double AbsurdDimensionLimit = 1_000_000d;
+
     private static readonly VisualCompareOptions DefaultVisualOptions = new();
     private readonly int _ppp;
     private readonly string _prefix;
+    private readonly CompareArtifactOptions _artifactOptions;
 
     public Compare(string outputPrefix, int ppp = 2)
+        : this(outputPrefix, ppp, null)
     {
+    }
+
+    public Compare(string outputPrefix, int ppp, CompareArtifactOptions? artifactOptions)
+    {
+        if (ppp <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(ppp), "Render scale (ppp) must be positive.");
+        }
+
         _ppp = ppp;
         _prefix = outputPrefix;
-        fpdfview.FPDF_InitLibrary();
+        _artifactOptions = artifactOptions ?? new CompareArtifactOptions();
+        PdfRuntimeInitializer.EnsurePdfiumInitialized();
     }
 
     public List<CompareResult> CompareAllPages(string baselinePath, string candidatePath)
@@ -34,22 +56,33 @@ public class Compare
         var docB = fpdfview.FPDF_LoadDocument(baselinePath, null);
         if (docB == null)
         {
-            results.Add(new CompareResult { HadChanges = true, Type = ChangeType.ErrorBaseline, Error = $"unable to open document ({candidatePath}): " + fpdfview.FPDF_GetLastError() });
+            results.Add(new CompareResult
+            {
+                HadChanges = true,
+                Type = ChangeType.ErrorBaseline,
+                Error = $"unable to open baseline document ({baselinePath}): {fpdfview.FPDF_GetLastError()}"
+            });
             return results;
         }
-        
+
         d.Add(() => fpdfview.FPDF_CloseDocument(docB));
         var totalBase = fpdfview.FPDF_GetPageCount(docB);
-        
+
         var docC = fpdfview.FPDF_LoadDocument(candidatePath, null);
         if (docC == null)
         {
-            results.Add(new CompareResult { HadChanges = true, Type = ChangeType.ErrorCandidate, Error = $"unable to open document ({candidatePath}): " + fpdfview.FPDF_GetLastError() });
+            results.Add(new CompareResult
+            {
+                HadChanges = true,
+                Type = ChangeType.ErrorCandidate,
+                Error = $"unable to open candidate document ({candidatePath}): {fpdfview.FPDF_GetLastError()}"
+            });
             return results;
         }
         d.Add(() => fpdfview.FPDF_CloseDocument(docC));
         var totalCand = fpdfview.FPDF_GetPageCount(docC);
-        for (var i = 0; i< Math.Max(totalBase, totalCand); i++)
+        var maxPages = Math.Max(totalBase, totalCand);
+        for (var i = 0; i < maxPages; i++)
         {
             results.Add(ComparePage(docB, docC, i, i, mode, options));
         }
@@ -83,15 +116,34 @@ public class Compare
             return new CompareResult
             {
                 HadChanges = true,
-                Type = ChangeType.MissingCandidate,
+                Type = ChangeType.MissingCandidate
             };
         }
 
         using var d = new Scope();
 
         var pgb = fpdfview.FPDF_LoadPage(baseline, baselinePageNum);
+        if (pgb == null)
+        {
+            return new CompareResult
+            {
+                HadChanges = true,
+                Type = ChangeType.ErrorBaseline,
+                Error = $"FPDF_LoadPage failed for baseline page {baselinePageNum}: {fpdfview.FPDF_GetLastError()}"
+            };
+        }
         d.Add(() => fpdfview.FPDF_ClosePage(pgb));
+
         var pgc = fpdfview.FPDF_LoadPage(candidate, candidatePageNum);
+        if (pgc == null)
+        {
+            return new CompareResult
+            {
+                HadChanges = true,
+                Type = ChangeType.ErrorCandidate,
+                Error = $"FPDF_LoadPage failed for candidate page {candidatePageNum}: {fpdfview.FPDF_GetLastError()}"
+            };
+        }
         d.Add(() => fpdfview.FPDF_ClosePage(pgc));
 
         using var sizeBase = new FS_SIZEF_();
@@ -99,18 +151,75 @@ public class Compare
         var result = fpdfview.FPDF_GetPageSizeByIndexF(baseline, baselinePageNum, sizeBase);
         if (result == 0)
         {
-            return new CompareResult { HadChanges = true, Type = ChangeType.ErrorBaseline, Error = "FPDF FPDF_GetPageSizeByIndexF failed for baseline." };
+            return new CompareResult { HadChanges = true, Type = ChangeType.ErrorBaseline, Error = "FPDF_GetPageSizeByIndexF failed for baseline." };
         }
         result = fpdfview.FPDF_GetPageSizeByIndexF(candidate, candidatePageNum, sizeCand);
         if (result == 0)
         {
-            return new CompareResult { HadChanges = true, Type = ChangeType.ErrorCandidate, Error = "FPDF FPDF_GetPageSizeByIndexF failed for candidate." };
+            return new CompareResult { HadChanges = true, Type = ChangeType.ErrorCandidate, Error = "FPDF_GetPageSizeByIndexF failed for candidate." };
         }
 
-        var pwb = (int)(sizeBase.Width * _ppp);
-        var phb = (int)(sizeBase.Height * _ppp);
-        var pwc = (int)(sizeCand.Width * _ppp);
-        var phc = (int)(sizeCand.Height * _ppp);
+        if (!float.IsFinite(sizeBase.Width) || !float.IsFinite(sizeBase.Height) || sizeBase.Width <= 0 || sizeBase.Height <= 0)
+        {
+            return new CompareResult
+            {
+                HadChanges = true,
+                Type = ChangeType.ErrorBaseline,
+                Error = $"Invalid baseline page dimensions ({sizeBase.Width}x{sizeBase.Height}) on page {baselinePageNum}."
+            };
+        }
+        if (!float.IsFinite(sizeCand.Width) || !float.IsFinite(sizeCand.Height) || sizeCand.Width <= 0 || sizeCand.Height <= 0)
+        {
+            return new CompareResult
+            {
+                HadChanges = true,
+                Type = ChangeType.ErrorCandidate,
+                Error = $"Invalid candidate page dimensions ({sizeCand.Width}x{sizeCand.Height}) on page {candidatePageNum}."
+            };
+        }
+
+        double rawWBase = (double)sizeBase.Width * _ppp;
+        double rawHBase = (double)sizeBase.Height * _ppp;
+        double rawWCand = (double)sizeCand.Width * _ppp;
+        double rawHCand = (double)sizeCand.Height * _ppp;
+
+        if (rawWBase > AbsurdDimensionLimit || rawHBase > AbsurdDimensionLimit)
+        {
+            return new CompareResult
+            {
+                HadChanges = true,
+                Type = ChangeType.ErrorBaseline,
+                Error = $"Baseline page {baselinePageNum} render dimensions ({rawWBase:0}x{rawHBase:0}) exceed safety limit."
+            };
+        }
+        if (rawWCand > AbsurdDimensionLimit || rawHCand > AbsurdDimensionLimit)
+        {
+            return new CompareResult
+            {
+                HadChanges = true,
+                Type = ChangeType.ErrorCandidate,
+                Error = $"Candidate page {candidatePageNum} render dimensions ({rawWCand:0}x{rawHCand:0}) exceed safety limit."
+            };
+        }
+
+        // Compute a shared downscale factor if either page exceeds safe pixel/dimension bounds
+        var scale = 1.0;
+        var maxDim = Math.Max(Math.Max(rawWBase, rawHBase), Math.Max(rawWCand, rawHCand));
+        if (maxDim > MaxRenderDimension)
+        {
+            scale = Math.Min(scale, MaxRenderDimension / maxDim);
+        }
+
+        var maxPixels = Math.Max(rawWBase * rawHBase, rawWCand * rawHCand);
+        if (maxPixels * scale * scale > MaxRenderPixels)
+        {
+            scale = Math.Min(scale, Math.Sqrt(MaxRenderPixels / maxPixels));
+        }
+
+        var pwb = Math.Max(1, (int)Math.Floor(rawWBase * scale));
+        var phb = Math.Max(1, (int)Math.Floor(rawHBase * scale));
+        var pwc = Math.Max(1, (int)Math.Floor(rawWCand * scale));
+        var phc = Math.Max(1, (int)Math.Floor(rawHCand * scale));
 
         var bmb = fpdfview.FPDFBitmapCreateEx(
             pwb,
@@ -122,8 +231,8 @@ public class Compare
         {
             return new CompareResult { HadChanges = true, Type = ChangeType.ErrorBaseline, Error = "FPDFBitmapCreateEx failed for baseline" };
         }
-
         d.Add(() => fpdfview.FPDFBitmapDestroy(bmb));
+
         var bmc = fpdfview.FPDFBitmapCreateEx(
             pwc,
             phc,
@@ -132,112 +241,234 @@ public class Compare
             0);
         if (bmc == null)
         {
-            return new CompareResult { HadChanges = true, Type = ChangeType.ErrorBaseline, Error = "FPDFBitmapCreateEx failed for candidate" };
+            return new CompareResult { HadChanges = true, Type = ChangeType.ErrorCandidate, Error = "FPDFBitmapCreateEx failed for candidate" };
         }
         d.Add(() => fpdfview.FPDFBitmapDestroy(bmc));
 
-
         fpdfview.FPDF_RenderPageBitmap(bmb, pgb, 0, 0,
-                pwb,
-                phb,
-                0,
-                (int)(RenderFlags.DisableImageAntialiasing | RenderFlags.RenderForPrinting)
-            );
+            pwb,
+            phb,
+            0,
+            (int)(RenderFlags.DisableImageAntialiasing | RenderFlags.RenderForPrinting));
         fpdfview.FPDF_RenderPageBitmap(bmc, pgc, 0, 0,
-                pwc,
-                phc,
-                0,
-                (int)(RenderFlags.DisableImageAntialiasing | RenderFlags.RenderForPrinting)
-            );
+            pwc,
+            phc,
+            0,
+            (int)(RenderFlags.DisableImageAntialiasing | RenderFlags.RenderForPrinting));
 
         var suffix = mode == CompareMode.Exact ? ".png" : "_visual.png";
         var path = $"{_prefix}_b{baselinePageNum}_c{candidatePageNum}{suffix}";
-        var matches = mode == CompareMode.Exact
+        return mode == CompareMode.Exact
             ? RunCompareExact(bmb, pwb, phb, bmc, pwc, phc, path)
             : RunCompareVisualTolerance(bmb, pwb, phb, bmc, pwc, phc, path, options ?? DefaultVisualOptions);
+    }
 
-        if (matches)
+    private unsafe CompareResult RunCompareExact(
+        FpdfBitmapT bmp,
+        int w1,
+        int h1,
+        FpdfBitmapT bmc,
+        int w2,
+        int h2,
+        string output)
+    {
+        var ptrB = (byte*)fpdfview.FPDFBitmapGetBuffer(bmp).ToPointer();
+        var ptrC = (byte*)fpdfview.FPDFBitmapGetBuffer(bmc).ToPointer();
+        var strideB = fpdfview.FPDFBitmapGetStride(bmp);
+        var strideC = fpdfview.FPDFBitmapGetStride(bmc);
+
+        var w = Math.Max(w1, w2);
+        var h = Math.Max(h1, h2);
+        var totalPixels = (long)w * h;
+        long changedPixels = 0;
+
+        var sameDimensions = w1 == w2 && h1 == h2;
+        var rowByteLength = w1 * 4;
+
+        for (var y = 0; y < h; y++)
         {
-            return new CompareResult { HadChanges = false };
+            var inB = y < h1;
+            var inC = y < h2;
+            if (!inB || !inC)
+            {
+                changedPixels += w;
+                continue;
+            }
+
+            var rowPtrB = ptrB + (long)y * strideB;
+            var rowPtrC = ptrC + (long)y * strideC;
+
+            if (sameDimensions)
+            {
+                var spanB = new ReadOnlySpan<byte>(rowPtrB, rowByteLength);
+                var spanC = new ReadOnlySpan<byte>(rowPtrC, rowByteLength);
+                if (spanB.SequenceEqual(spanC))
+                {
+                    continue;
+                }
+            }
+
+            var sharedW = Math.Min(w1, w2);
+            for (var x = 0; x < sharedW; x++)
+            {
+                var off = x * 4;
+                if (PixelsDifferExact(rowPtrB + off, rowPtrC + off))
+                {
+                    changedPixels++;
+                }
+            }
+
+            if (w > sharedW)
+            {
+                changedPixels += (w - sharedW);
+            }
         }
+
+        if (changedPixels == 0)
+        {
+            return new CompareResult
+            {
+                HadChanges = false,
+                Type = ChangeType.NoChanges,
+                ChangedPixels = 0,
+                TotalPixels = totalPixels,
+                DiffRatio = 0d
+            };
+        }
+
+        EnsureParentDirectory(output);
+
+        var samePix = new Bgra32(0, 0, 0, 255);
+        var diffPix = new Bgra32(255, 255, 255, 255);
+        using var maskImage = new Image<Bgra32>(w, h);
+
+        string? baselineImagePath = null;
+        string? candidateImagePath = null;
+        string? overlayImagePath = null;
+        Image<Bgra32>? overlayImage = null;
+
+        if (_artifactOptions.SaveVisualDiffArtifacts)
+        {
+            var baseNoExt = Path.Combine(
+                Path.GetDirectoryName(output) ?? string.Empty,
+                Path.GetFileNameWithoutExtension(output));
+            baselineImagePath = baseNoExt + "_baseline.png";
+            candidateImagePath = baseNoExt + "_candidate.png";
+            overlayImagePath = baseNoExt + "_overlay.png";
+
+            using var imgB = CreateImageFromBitmap(ptrB, strideB, w1, h1);
+            using var imgC = CreateImageFromBitmap(ptrC, strideC, w2, h2);
+            imgB.SaveAsPng(baselineImagePath);
+            imgC.SaveAsPng(candidateImagePath);
+            overlayImage = new Image<Bgra32>(w, h);
+        }
+
+        try
+        {
+            var redHighlight = new Bgra32(255, 40, 40, 255);
+            var whiteBg = new Bgra32(255, 255, 255, 255);
+
+            for (var y = 0; y < h; y++)
+            {
+                var inB = y < h1;
+                var inC = y < h2;
+                var rowPtrB = inB ? ptrB + (long)y * strideB : null;
+                var rowPtrC = inC ? ptrC + (long)y * strideC : null;
+
+                for (var x = 0; x < w; x++)
+                {
+                    var both = inB && inC && x < w1 && x < w2;
+                    bool differs;
+                    if (!both)
+                    {
+                        differs = true;
+                    }
+                    else
+                    {
+                        var off = x * 4;
+                        differs = PixelsDifferExact(rowPtrB + off, rowPtrC + off);
+                    }
+
+                    maskImage[x, y] = differs ? diffPix : samePix;
+
+                    if (overlayImage != null)
+                    {
+                        Bgra32 basePixel;
+                        if (inB && x < w1)
+                        {
+                            var off = x * 4;
+                            basePixel = new Bgra32(rowPtrB[off + 2], rowPtrB[off + 1], rowPtrB[off], rowPtrB[off + 3]);
+                        }
+                        else
+                        {
+                            basePixel = whiteBg;
+                        }
+
+                        overlayImage[x, y] = differs
+                            ? Blend(basePixel, redHighlight, 0.78f)
+                            : basePixel;
+                    }
+                }
+            }
+
+            maskImage.SaveAsPng(output);
+            overlayImage?.SaveAsPng(overlayImagePath!);
+        }
+        finally
+        {
+            overlayImage?.Dispose();
+        }
+
         return new CompareResult
         {
             HadChanges = true,
             Type = ChangeType.ChangesFound,
-            DiffImage = path
+            DiffImage = output,
+            BaselineImage = baselineImagePath,
+            CandidateImage = candidateImagePath,
+            OverlayImage = overlayImagePath,
+            ChangedPixels = changedPixels,
+            TotalPixels = totalPixels,
+            DiffRatio = totalPixels > 0 ? (double)changedPixels / totalPixels : 0d
         };
     }
-    private static int delta = 2;
-    private bool RunCompareExact(FpdfBitmapT bmp, int w1, int h1, FpdfBitmapT bmc, int w2, int h2, string output)
+
+    private static unsafe bool PixelsDifferExact(byte* a, byte* b)
     {
-        var imgB = CreateImage(fpdfview.FPDFBitmapGetBuffer(bmp), w1, h1);
-        var imgC = CreateImage(fpdfview.FPDFBitmapGetBuffer(bmc), w2, h2);
-        var w = Math.Max(w1, w2);
-        var h = Math.Max(h1, h2);
-        var maskImage = new Image<Bgra32>(w, h);
-        var samepix = new Bgra32
+        var aA = a[3];
+        var bA = b[3];
+        if (aA == 0 && bA == 0)
         {
-            B = 0,
-            G = 0,
-            R = 0,
-            A = 255
-        };
-        var diffPix = new Bgra32
-        {
-            B = 255,
-            G = 255,
-            R = 255,
-            A = 255
-        };
-
-        bool exact = true;
-        for (var x = 0; x < w; x++)
-        {
-            var bmatch = x < w1;
-            var cmatch = x < w2;
-            for (var y = 0; y < h; y++)
-            {
-                var both = bmatch && cmatch && y < h1 && y < h2;
-                if (!both)
-                {
-                    exact = false;
-                    maskImage[x, y] = diffPix;
-                    continue;
-                }
-                var a = imgB[x, y];
-                var b = imgC[x, y];
-                if (a.A == 0 && b.A == 0)
-                {
-                    maskImage[x, y] = samepix;
-                    continue;
-                }
-
-                //if (Math.Abs(a.R - b.R) < delta && Math.Abs(a. - b.G) < delta && a.B == b.B && a.A == b.A)
-                if (Math.Abs(a.R - b.R) < delta && Math.Abs(a.G - b.G) < delta && Math.Abs(a.B - b.B) < delta && Math.Abs(a.A - b.A) < delta)
-                {
-                    maskImage[x, y] = samepix;
-                    continue;
-                }
-
-                exact = false;
-                maskImage[x, y] = diffPix;
-            }
-        }
-
-        if (!exact)
-        {
-            maskImage.SaveAsPng(output);
             return false;
         }
-        return true;
+
+        return Math.Abs(a[2] - b[2]) >= Delta
+            || Math.Abs(a[1] - b[1]) >= Delta
+            || Math.Abs(a[0] - b[0]) >= Delta
+            || Math.Abs(aA - bA) >= Delta;
     }
 
-    private bool RunCompareVisualTolerance(FpdfBitmapT bmp, int w1, int h1, FpdfBitmapT bmc, int w2, int h2, string output, VisualCompareOptions options)
+    private unsafe CompareResult RunCompareVisualTolerance(
+        FpdfBitmapT bmp,
+        int w1,
+        int h1,
+        FpdfBitmapT bmc,
+        int w2,
+        int h2,
+        string output,
+        VisualCompareOptions options)
     {
-        var imgB = CreateImage(fpdfview.FPDFBitmapGetBuffer(bmp), w1, h1);
-        var imgC = CreateImage(fpdfview.FPDFBitmapGetBuffer(bmc), w2, h2);
+        var ptrB = (byte*)fpdfview.FPDFBitmapGetBuffer(bmp).ToPointer();
+        var ptrC = (byte*)fpdfview.FPDFBitmapGetBuffer(bmc).ToPointer();
+        var strideB = fpdfview.FPDFBitmapGetStride(bmp);
+        var strideC = fpdfview.FPDFBitmapGetStride(bmc);
+
+        using var imgB = CreateImageFromBitmap(ptrB, strideB, w1, h1);
+        using var imgC = CreateImageFromBitmap(ptrC, strideC, w2, h2);
+
         var w = Math.Max(w1, w2);
         var h = Math.Max(h1, h2);
+        var totalPixels = (long)w * h;
         var rawDiff = new bool[w, h];
         var significantDiff = new bool[w, h];
 
@@ -262,11 +493,44 @@ public class Compare
         var significantPixels = MarkSignificantComponents(rawDiff, significantDiff, w, h, options);
         if (significantPixels < options.MinPageDiffPixels)
         {
-            return true;
+            return new CompareResult
+            {
+                HadChanges = false,
+                Type = ChangeType.NoChanges,
+                ChangedPixels = significantPixels,
+                TotalPixels = totalPixels,
+                DiffRatio = totalPixels > 0 ? (double)significantPixels / totalPixels : 0d
+            };
         }
 
+        EnsureParentDirectory(output);
         SaveVisualDiff(imgB, w1, h1, significantDiff, rawDiff, w, h, output);
-        return false;
+
+        string? baselineImagePath = null;
+        string? candidateImagePath = null;
+        if (_artifactOptions.SaveVisualDiffArtifacts)
+        {
+            var baseNoExt = Path.Combine(
+                Path.GetDirectoryName(output) ?? string.Empty,
+                Path.GetFileNameWithoutExtension(output));
+            baselineImagePath = baseNoExt + "_baseline.png";
+            candidateImagePath = baseNoExt + "_candidate.png";
+            imgB.SaveAsPng(baselineImagePath);
+            imgC.SaveAsPng(candidateImagePath);
+        }
+
+        return new CompareResult
+        {
+            HadChanges = true,
+            Type = ChangeType.ChangesFound,
+            DiffImage = output,
+            BaselineImage = baselineImagePath,
+            CandidateImage = candidateImagePath,
+            OverlayImage = output,
+            ChangedPixels = significantPixels,
+            TotalPixels = totalPixels,
+            DiffRatio = totalPixels > 0 ? (double)significantPixels / totalPixels : 0d
+        };
     }
 
     private static bool PixelsDiffer(Image<Bgra32> baseline, int w1, int h1, Image<Bgra32> candidate, int w2, int h2, int x, int y, VisualCompareOptions options)
@@ -420,7 +684,7 @@ public class Compare
 
                 if (significantDiff[x, y])
                 {
-                    diffImage[x, y] = Blend(basePixel, new Bgra32(40, 40, 255, 255), 0.85f);
+                    diffImage[x, y] = Blend(basePixel, new Bgra32(255, 40, 40, 255), 0.85f);
                     continue;
                 }
 
@@ -441,9 +705,9 @@ public class Compare
     {
         var inverse = 1f - amount;
         return new Bgra32(
-            (byte)(background.B * inverse + overlay.B * amount),
-            (byte)(background.G * inverse + overlay.G * amount),
             (byte)(background.R * inverse + overlay.R * amount),
+            (byte)(background.G * inverse + overlay.G * amount),
+            (byte)(background.B * inverse + overlay.B * amount),
             255);
     }
 
@@ -452,12 +716,32 @@ public class Compare
         return (pixel.R * 299 + pixel.G * 587 + pixel.B * 114) / 1000;
     }
 
-    private unsafe Image<Bgra32> CreateImage(IntPtr ptr, int w, int h)
+    private static void EnsureParentDirectory(string path)
     {
-        var image = Image.WrapMemory<Bgra32>(
-                            ptr.ToPointer(),
-                            w,
-                            h);
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+    }
+
+    private static unsafe Image<Bgra32> CreateImageFromBitmap(byte* ptr, int stride, int w, int h)
+    {
+        if (stride == w * 4)
+        {
+            return Image.WrapMemory<Bgra32>(ptr, w, h);
+        }
+
+        var image = new Image<Bgra32>(w, h);
+        for (var y = 0; y < h; y++)
+        {
+            var row = ptr + (long)y * stride;
+            for (var x = 0; x < w; x++)
+            {
+                var off = x * 4;
+                image[x, y] = new Bgra32(row[off + 2], row[off + 1], row[off], row[off + 3]);
+            }
+        }
         return image;
     }
 }
@@ -479,12 +763,17 @@ public sealed class VisualCompareOptions
     public int MinPageDiffPixels { get; init; } = 24;
 }
 
-
 public class CompareResult
 {
     public bool HadChanges { get; internal set; }
     public ChangeType Type { get; internal set; }
     public string? DiffImage { get; internal set; }
+    public string? BaselineImage { get; internal set; }
+    public string? CandidateImage { get; internal set; }
+    public string? OverlayImage { get; internal set; }
+    public long ChangedPixels { get; internal set; }
+    public long TotalPixels { get; internal set; }
+    public double DiffRatio { get; internal set; }
     public string? Error { get; set; }
 }
 
@@ -498,22 +787,27 @@ public enum ChangeType
     ChangesFound
 }
 
-
 public class Scope : IDisposable
 {
-    private List<Action> _actions;
+    private readonly List<Action> _actions = new();
 
-    public Scope()
+    public void Add(Action a)
     {
-        _actions = new List<Action>();
+        _actions.Add(a);
     }
-    public void Add(Action a) { _actions.Add(a); }
 
     public void Dispose()
     {
-        _actions?.ForEach(a =>
+        for (var i = _actions.Count - 1; i >= 0; i--)
         {
-            try { a(); } catch { }
-        });
+            try
+            {
+                _actions[i]();
+            }
+            catch
+            {
+            }
+        }
+        _actions.Clear();
     }
 }

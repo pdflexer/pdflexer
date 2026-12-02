@@ -10,13 +10,24 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.1" />
-    <PackageReference Include="PDFiumCore" Version="134.0.6982" />
+    <PackageReference Include="PDFiumCore" Version="157.0.8100" />
     <PackageReference Include="SixLabors.ImageSharp" Version="2.1.13" />
     <PackageReference Include="System.CommandLine" Version="2.0.0-beta4.22272.1" />
+    <PackageReference Include="System.Text.Encoding.CodePages" Version="10.0.1" />
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\PdfLexer.CMaps\PdfLexer.CMaps.csproj" />
     <ProjectReference Include="..\..\src\PdfLexer\PdfLexer.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="PdfLexer.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="baselines\text-exceptions.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="baselines\ci-smoke-pdfs.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

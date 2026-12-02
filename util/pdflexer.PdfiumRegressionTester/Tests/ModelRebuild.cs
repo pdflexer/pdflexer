@@ -2,10 +2,8 @@
 using PdfLexer.Content;
 using PdfLexer.Content.Model;
 using PdfLexer.DOM;
-using PdfLexer.Filters;
 using PdfLexer.Serializers;
 using PdfLexer.Writing;
-using System.Xml.Linq;
 
 namespace pdflexer.PdfiumRegressionTester.Tests;
 

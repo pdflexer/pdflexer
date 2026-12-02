@@ -1,524 +1,392 @@
-﻿using Microsoft.Extensions.Logging.Abstractions;
+﻿using System.CommandLine;
+using System.Diagnostics;
 using pdflexer.PdfiumRegressionTester;
-using pdflexer.PdfiumRegressionTester.Tests;
-using PdfLexer;
-using PdfLexer.Content;
-using PdfLexer.DOM;
-using PdfLexer.Filters;
-using PdfLexer.Operators;
-using PdfLexer.Serializers;
-using System.CommandLine;
-using System.Text.Json;
 
-var data = new Option<string>(
-            name: "--data",
-            description: "Path where previous results re.");
+PdfRuntimeInitializer.EnsureTextAndEncodingInitialized();
 
-var output = new Option<string>(
-            name: "--output",
-            description: "Path where results should be stored.");
+var dataOption = new Option<string>(
+    name: "--data",
+    getDefaultValue: () => ".",
+    description: "Path where baseline files live.");
 
-var pdfRoot = new Option<string>(
-            name: "--pdfs",
-            description: "Path where pdfs to run are located.");
+var outputOption = new Option<string>(
+    name: "--output",
+    getDefaultValue: () => "./results",
+    description: "Path where results should be stored.");
 
-var pdfPaths = new Option<string[]>(
-            name: "--pdf",
-            description: "Path for individual pdfs to run.");
+var pdfRootOption = new Option<string?>(
+    name: "--pdfs",
+    description: "Directory containing input PDFs.");
 
-var type = new Option<string>(
-            name: "--type",
-            description: "Type of test to run, merge or rebuild.");
+var includeNeedRepairOption = new Option<bool>(
+    name: "--include-need-repair",
+    getDefaultValue: () => false,
+    description: "Include PDFs under <pdfs>/need_repair/.");
 
-var index = new Option<string>(
-            name: "--index",
-            description: "Index to use for results.");
+var pdfPathsOption = new Option<string[]>(
+    name: "--pdf",
+    description: "Explicit input PDF path (repeatable).");
 
-var download = new Option<bool>(
-            name: "--download",
-            getDefaultValue: () => false,
-            description: "Download missing links.");
+var pdfListOption = new Option<string?>(
+    name: "--pdf-list",
+    description: "Path to a newline-delimited list of PDFs to run.");
 
-var strict = new Option<bool>(
-            name: "--strict",
-            getDefaultValue: () => false,
-            description: "Error on any issue found.");
+var filterOption = new Option<string?>(
+    name: "--filter",
+    description: "Glob filter applied to PDF filenames (e.g. '*issue*').");
 
-var rootCommand = new RootCommand("PDF regression testing");
-rootCommand.AddOption(data);
-rootCommand.AddOption(pdfRoot);
-rootCommand.AddOption(pdfPaths);
-rootCommand.AddOption(output);
-rootCommand.AddOption(index);
-rootCommand.AddOption(type);
-rootCommand.AddOption(download);
-rootCommand.AddOption(strict);
+var typeOption = new Option<string>(
+    name: "--type",
+    getDefaultValue: () => "rebuild",
+    description: "Comma-separated suites or 'all': quicksave, rebuild, dedup, model-rebuild, merge, text, semantic.");
+
+var maxPagesOption = new Option<int?>(
+    name: "--max-pages",
+    description: "Maximum page count per PDF (default: 10 for model-rebuild, unlimited for others; 0 = unlimited).");
+
+var pppOption = new Option<int>(
+    name: "--ppp",
+    getDefaultValue: () => 2,
+    description: "Render scale (pixels per point) for visual comparisons (1-8).");
+
+var compareModeOption = new Option<string>(
+    name: "--compare-mode",
+    getDefaultValue: () => "exact",
+    description: "Comparison mode: exact | visual.");
+
+var timeoutSecOption = new Option<int>(
+    name: "--timeout-sec",
+    getDefaultValue: () => 60,
+    description: "Per-PDF timeout in seconds for worker processes (0 = unlimited).");
+
+var workersOption = new Option<int>(
+    name: "--workers",
+    getDefaultValue: () => 1,
+    description: "Number of isolated child worker processes.");
+
+var keepOutputsOption = new Option<bool>(
+    name: "--keep-outputs",
+    getDefaultValue: () => false,
+    description: "Retain candidate PDFs and overlays even for passing tests.");
+
+var alwaysDumpOverlaysOption = new Option<bool>(
+    name: "--always-dump-overlays",
+    getDefaultValue: () => false,
+    description: "Write overlay PDFs even for passing files.");
+
+var strictOption = new Option<bool>(
+    name: "--strict",
+    getDefaultValue: () => false,
+    description: "Fail on regressions, error increases, status changes, crashes, timeouts, and failing new tests.");
+
+var indexOption = new Option<string>(
+    name: "--index",
+    getDefaultValue: () => string.Empty,
+    description: "Optional suffix index for output log/jsonl files.");
+
+var workerOption = new Option<bool>(
+    name: "--worker",
+    getDefaultValue: () => false,
+    description: "Internal worker execution mode.")
+{
+    IsHidden = true
+};
+
+var manifestOption = new Option<string?>(
+    name: "--manifest",
+    description: "Internal worker manifest path.")
+{
+    IsHidden = true
+};
+
+var workerResultOption = new Option<string?>(
+    name: "--worker-result",
+    description: "Internal worker output JSONL path.")
+{
+    IsHidden = true
+};
+
+var rootCommand = new RootCommand("PdfLexer candidate-release regression tester");
+rootCommand.AddOption(dataOption);
+rootCommand.AddOption(outputOption);
+rootCommand.AddOption(pdfRootOption);
+rootCommand.AddOption(includeNeedRepairOption);
+rootCommand.AddOption(pdfPathsOption);
+rootCommand.AddOption(pdfListOption);
+rootCommand.AddOption(filterOption);
+rootCommand.AddOption(typeOption);
+rootCommand.AddOption(maxPagesOption);
+rootCommand.AddOption(pppOption);
+rootCommand.AddOption(compareModeOption);
+rootCommand.AddOption(timeoutSecOption);
+rootCommand.AddOption(workersOption);
+rootCommand.AddOption(keepOutputsOption);
+rootCommand.AddOption(alwaysDumpOverlaysOption);
+rootCommand.AddOption(strictOption);
+rootCommand.AddOption(indexOption);
+rootCommand.AddOption(workerOption);
+rootCommand.AddOption(manifestOption);
+rootCommand.AddOption(workerResultOption);
 
 int returnCode = 0;
 
-rootCommand.SetHandler(async (data, type, root, pdfPaths, prefix, index, dl, strict) =>
+// Subcommand: download
+var dlPdfsOption = new Option<string>("--pdfs", description: "Directory containing *.link files.") { IsRequired = true };
+var dlTimeoutOption = new Option<int>("--timeout-sec", getDefaultValue: () => 60, description: "Per-request HTTP timeout in seconds.");
+var dlConcurrencyOption = new Option<int>("--max-concurrency", getDefaultValue: () => 4, description: "Maximum concurrent downloads.");
+var downloadCommand = new Command("download", "Download missing .link PDFs into the corpus directory.");
+downloadCommand.AddOption(dlPdfsOption);
+downloadCommand.AddOption(dlTimeoutOption);
+downloadCommand.AddOption(dlConcurrencyOption);
+downloadCommand.SetHandler(async (pdfs, timeoutSec, concurrency) =>
 {
-    returnCode = await RunBase(data, type, root, pdfPaths, prefix, index, dl, strict);
-}, data, type, pdfRoot, pdfPaths, output, index, download, strict);
+    returnCode = await CorpusDownloader.DownloadAsync(pdfs, timeoutSec, concurrency);
+}, dlPdfsOption, dlTimeoutOption, dlConcurrencyOption);
+rootCommand.AddCommand(downloadCommand);
+
+// Subcommand: update-baseline
+var ubSuiteOption = new Option<string>("--suite", description: "Suite to update (quicksave, rebuild, dedup, model-rebuild, merge, text, semantic).") { IsRequired = true };
+var ubFromOption = new Option<string>("--from", description: "Run output directory, summary.json, or .err.jsonl path.") { IsRequired = true };
+var ubDataOption = new Option<string>("--data", getDefaultValue: () => ".", description: "Baseline directory containing *.pdf-info.jsonl.");
+var ubReasonOption = new Option<string>("--reason", description: "Required rationale for the baseline update.") { IsRequired = true };
+var ubCategoryOption = new Option<string>("--category", getDefaultValue: () => "bug-fixed", description: "Category: bug-fixed | intentional-change | pdfium-discrepancy | malformed-pdf | accepted-non-goal.");
+var ubOnlyImpOption = new Option<bool>("--only-improvements", getDefaultValue: () => false, description: "Apply only Improvement transitions.");
+var ubAllOption = new Option<bool>("--all", getDefaultValue: () => false, description: "Apply all non-crash/non-timeout transitions (requires --allow-regressions if regressions exist).");
+var ubAllowRegOption = new Option<bool>("--allow-regressions", getDefaultValue: () => false, description: "Explicitly permit absorbing regressions into the baseline.");
+var ubDryRunOption = new Option<bool>("--dry-run", getDefaultValue: () => false, description: "Print delta without modifying baseline files or changelog.");
+
+var updateBaselineCommand = new Command("update-baseline", "Deterministically update stored *.pdf-info.jsonl baselines with rationale tracking.");
+updateBaselineCommand.AddOption(ubSuiteOption);
+updateBaselineCommand.AddOption(ubFromOption);
+updateBaselineCommand.AddOption(ubDataOption);
+updateBaselineCommand.AddOption(ubReasonOption);
+updateBaselineCommand.AddOption(ubCategoryOption);
+updateBaselineCommand.AddOption(ubOnlyImpOption);
+updateBaselineCommand.AddOption(ubAllOption);
+updateBaselineCommand.AddOption(ubAllowRegOption);
+updateBaselineCommand.AddOption(ubDryRunOption);
+updateBaselineCommand.SetHandler((context) =>
+{
+    returnCode = BaselineManager.UpdateBaseline(
+        context.ParseResult.GetValueForOption(ubSuiteOption)!,
+        context.ParseResult.GetValueForOption(ubFromOption)!,
+        context.ParseResult.GetValueForOption(ubDataOption) ?? ".",
+        context.ParseResult.GetValueForOption(ubReasonOption)!,
+        context.ParseResult.GetValueForOption(ubCategoryOption) ?? "bug-fixed",
+        context.ParseResult.GetValueForOption(ubOnlyImpOption),
+        context.ParseResult.GetValueForOption(ubAllOption),
+        context.ParseResult.GetValueForOption(ubAllowRegOption),
+        context.ParseResult.GetValueForOption(ubDryRunOption));
+});
+rootCommand.AddCommand(updateBaselineCommand);
+
+// Subcommand: compare-runs
+var crBaselineOption = new Option<string>("--baseline-run", description: "Baseline run directory or summary.json.") { IsRequired = true };
+var crCandidateOption = new Option<string>("--candidate-run", description: "Candidate run directory or summary.json.") { IsRequired = true };
+var crOutOption = new Option<string>("--out", getDefaultValue: () => "./run-comparison.md", description: "Output Markdown report path.");
+var crStrictOption = new Option<bool>("--strict", getDefaultValue: () => false, description: "Fail on error increases, status changes, or failing new tests in addition to regressions.");
+
+var compareRunsCommand = new Command("compare-runs", "Compare two regression run summaries (candidate release vs previous release).");
+compareRunsCommand.AddOption(crBaselineOption);
+compareRunsCommand.AddOption(crCandidateOption);
+compareRunsCommand.AddOption(crOutOption);
+compareRunsCommand.AddOption(crStrictOption);
+compareRunsCommand.SetHandler((baselineRun, candidateRun, outFile, crStrict) =>
+{
+    returnCode = RunComparer.CompareRuns(baselineRun, candidateRun, outFile, crStrict);
+}, crBaselineOption, crCandidateOption, crOutOption, crStrictOption);
+rootCommand.AddCommand(compareRunsCommand);
+
+rootCommand.SetHandler(async (context) =>
+{
+    var isWorker = context.ParseResult.GetValueForOption(workerOption);
+    if (isWorker)
+    {
+        var manifest = context.ParseResult.GetValueForOption(manifestOption)
+            ?? throw new ArgumentException("--manifest is required with --worker");
+        var workerResult = context.ParseResult.GetValueForOption(workerResultOption)
+            ?? throw new ArgumentException("--worker-result is required with --worker");
+        returnCode = WorkerCoordinator.RunWorkerMode(manifest, workerResult);
+        return;
+    }
+
+    var totalSw = Stopwatch.StartNew();
+    var dataArg = context.ParseResult.GetValueForOption(dataOption);
+    var outputArg = context.ParseResult.GetValueForOption(outputOption) ?? "./results";
+    var pdfRoot = context.ParseResult.GetValueForOption(pdfRootOption);
+    var includeNeedRepair = context.ParseResult.GetValueForOption(includeNeedRepairOption);
+    var pdfPaths = context.ParseResult.GetValueForOption(pdfPathsOption) ?? Array.Empty<string>();
+    var pdfList = context.ParseResult.GetValueForOption(pdfListOption);
+    var filter = context.ParseResult.GetValueForOption(filterOption);
+    var typeArg = context.ParseResult.GetValueForOption(typeOption) ?? "rebuild";
+    var maxPages = context.ParseResult.GetValueForOption(maxPagesOption);
+    var ppp = context.ParseResult.GetValueForOption(pppOption);
+    var compareModeStr = context.ParseResult.GetValueForOption(compareModeOption) ?? "exact";
+    var timeoutSec = context.ParseResult.GetValueForOption(timeoutSecOption);
+    var workers = context.ParseResult.GetValueForOption(workersOption);
+    var keepOutputs = context.ParseResult.GetValueForOption(keepOutputsOption);
+    var alwaysDumpOverlays = context.ParseResult.GetValueForOption(alwaysDumpOverlaysOption);
+    var strict = context.ParseResult.GetValueForOption(strictOption);
+    var index = context.ParseResult.GetValueForOption(indexOption) ?? string.Empty;
+
+    if (ppp < 1 || ppp > 8)
+    {
+        Console.Error.WriteLine("--ppp must be between 1 and 8.");
+        returnCode = 2;
+        return;
+    }
+
+    if (!TryParseCompareMode(compareModeStr, out var compareMode))
+    {
+        Console.Error.WriteLine($"Invalid --compare-mode '{compareModeStr}'. Expected 'exact' or 'visual'.");
+        returnCode = 2;
+        return;
+    }
+
+    List<string> suites;
+    try
+    {
+        suites = SuiteExecutor.ParseSuites(typeArg);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine(ex.Message);
+        returnCode = 2;
+        return;
+    }
+
+    var dataDir = SuiteExecutor.ResolveDataDir(dataArg);
+    var outputRoot = Path.GetFullPath(outputArg);
+    Directory.CreateDirectory(outputRoot);
+
+    List<string> discoveredPdfs;
+    try
+    {
+        discoveredPdfs = SuiteExecutor.DiscoverPdfs(pdfRoot, includeNeedRepair, pdfPaths, pdfList, filter);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine(ex.Message);
+        returnCode = 1;
+        return;
+    }
+
+    if (discoveredPdfs.Count == 0)
+    {
+        Console.Error.WriteLine("No PDF files matched the input selection.");
+        returnCode = 1;
+        return;
+    }
+
+    var isMultiSuite = suites.Count > 1;
+    var forceWorkers = Environment.GetEnvironmentVariable("PDFLEXER_TEST_FORCE_WORKERS") == "1";
+    var anyFailure = false;
+    var suiteSummaries = new List<(string Suite, string OutputDir, RunSummary Summary)>();
+
+    foreach (var suite in suites)
+    {
+        var suiteSw = Stopwatch.StartNew();
+        var suiteOutput = isMultiSuite ? Path.Combine(outputRoot, suite) : outputRoot;
+        Directory.CreateDirectory(suiteOutput);
+
+        var baselineMap = SuiteExecutor.LoadBaseline(dataDir, suite);
+        var (eligiblePdfs, skippedByLimit) = SuiteExecutor.FilterByMaxPages(discoveredPdfs, suite, maxPages);
+
+        var config = new SuiteRunConfig
+        {
+            Suite = suite,
+            DataDir = dataDir,
+            OutputDir = suiteOutput,
+            PdfsDir = pdfRoot,
+            Ppp = ppp,
+            CompareMode = compareMode,
+            MaxPages = SuiteExecutor.GetEffectiveMaxPages(suite, maxPages),
+            TimeoutSec = timeoutSec,
+            Workers = workers,
+            KeepOutputs = keepOutputs,
+            AlwaysDumpOverlays = alwaysDumpOverlays,
+            Strict = strict,
+            IncludeNeedRepair = includeNeedRepair,
+            Index = index
+        };
+
+        Console.WriteLine($"=== Suite '{suite}': {eligiblePdfs.Count} PDF(s), {skippedByLimit.Count} skipped by page limit, workers={workers}, ppp={ppp}, mode={compareMode} ===");
+
+        List<FileTestOutcome> outcomes;
+        if (workers > 1 || forceWorkers)
+        {
+            outcomes = await WorkerCoordinator.RunSuiteWithWorkersAsync(config, eligiblePdfs, baselineMap);
+        }
+        else
+        {
+            outcomes = SuiteExecutor.RunBatchInProcess(config, eligiblePdfs, baselineMap, index);
+        }
+
+        suiteSw.Stop();
+        SuiteExecutor.WriteSuiteLogs(suiteOutput, suite, index, outcomes);
+
+        var suiteExit = ExitCodeEvaluator.Evaluate(outcomes, strict);
+        if (suiteExit != 0)
+        {
+            anyFailure = true;
+        }
+
+        var suiteSummary = ReportGenerator.WriteSuiteReport(config, outcomes, skippedByLimit, suiteSw.ElapsedMilliseconds, suiteExit);
+        suiteSummaries.Add((suite, suiteOutput, suiteSummary));
+        PrintSuiteSummary(suite, outcomes, skippedByLimit.Count, suiteSw.ElapsedMilliseconds, suiteExit);
+    }
+
+    totalSw.Stop();
+    returnCode = anyFailure ? 1 : 0;
+
+    if (isMultiSuite)
+    {
+        var meta = ReportGenerator.CreateMetadata(
+            dataDir,
+            ppp,
+            compareMode,
+            strict,
+            workers,
+            timeoutSec,
+            maxPages,
+            keepOutputs,
+            totalSw.ElapsedMilliseconds);
+        ReportGenerator.WriteMultiSuiteRollup(outputRoot, meta, suiteSummaries, returnCode);
+    }
+
+    Console.WriteLine($"Report: {Path.Combine(outputRoot, "report.html")}");
+});
 
 await rootCommand.InvokeAsync(args);
-
 return returnCode;
 
-async Task<int> RunBase(string data, string type, string pdfRoot, string[] pdfPaths, string output, string index, bool download, bool strict)
+static bool TryParseCompareMode(string value, out CompareMode mode)
 {
-    var corrupt = new Dictionary<string, ErrInfo>();
-    var errs = Path.Combine(data, type + ".pdf-info.jsonl");
-    if (File.Exists(errs))
+    switch (value.Trim().ToLowerInvariant())
     {
-        foreach (var line in File.ReadLines(errs))
-        {
-            if (string.IsNullOrEmpty(line)) { continue; }
-            var info = JsonSerializer.Deserialize<ErrInfo>(line);
-            if (info != null) { corrupt[info.PdfName] = info; }
-        }
-        Console.WriteLine("Loaded error info.");
-    }
-
-    Directory.CreateDirectory(output);
-
-    using var lo = File.OpenWrite(Path.Combine(output, type.ToLower() + index + ".log"));
-    lo.Seek(0, SeekOrigin.End);
-    using var er = File.OpenWrite(Path.Combine(output, type.ToLower() + index + ".err.jsonl"));
-    er.Seek(0, SeekOrigin.End);
-    using var re = File.OpenWrite(Path.Combine(output, type.ToLower() + index + ".res.jsonl"));
-    re.Seek(0, SeekOrigin.End);
-
-    using var errInfo = new StreamWriter(er);
-    using var writer = new StreamWriter(lo);
-    using var summary = new StreamWriter(re);
-
-
-    if (download)
-    {
-        var client = new HttpClient();
-        foreach (var link in Directory.GetFiles(pdfRoot, "*.link"))
-        {
-            var pdf = Path.Combine(pdfRoot, "__" + Path.GetFileNameWithoutExtension(link));
-            if (File.Exists(pdf))
-            {
-                continue;
-            }
-
-            var url = File.ReadAllText(link).Trim();
-            if (url.ToLower().StartsWith("https://web.archive.org/"))
-            {
-                var segs = url.Split("/http://");
-                if (segs.Length == 2)
-                {
-                    url = segs[0] + "id_/http://" + segs[1];
-                }
-                else
-                {
-                    segs = url.Split("/https://");
-                    if (segs.Length == 2)
-                    {
-                        url = segs[0] + "id_/https://" + segs[1];
-                    }
-                }
-
-            }
-            try
-            {
-                using var t = await client.GetStreamAsync(url);
-                using var fo = File.Create(pdf);
-                await t.CopyToAsync(fo);
-            }
-            catch (Exception e)
-            {
-                Console.WriteLine($"[DLFailed] {Path.GetFileName(link)} ({url}): {e.Message}");
-            }
-        }
-    }
-
-
-    if (pdfPaths == null || pdfPaths.Length == 0)
-    {
-        pdfPaths = Directory.GetFiles(pdfRoot, "*.pdf");
-    }
-
-    var runner = new TestRunner(corrupt);
-    switch (type.ToUpper())
-    {
-        case "TEXT":
-            var tester = new TextTests(NullLogger.Instance);
-            bool success = true;
-            foreach (var file in pdfPaths)
-            {
-                try
-                {
-                    if (tester.RunOne(file, output) != true)
-                    {
-                        success = false;
-                    }
-                }
-                catch (Exception e)
-                {
-                    Console.WriteLine("Failure: " + e.Message);
-                    success = false;
-                }
-
-            }
-            return success ? 0 : 1;
-        case "SEMANTIC-TEXT":
-        case "SEMANTIC":
-            {
-                var semanticTester = new SemanticTextTests();
-                var semanticSuccess = true;
-                foreach (var file in pdfPaths)
-                {
-                    var nm = Path.GetFileName(file);
-                    try
-                    {
-                        Console.WriteLine($"Starting {file}");
-                        writer.WriteLine($"[{nm}] Start");
-                        writer.Flush();
-
-                        var semanticResult = semanticTester.RunOne(file, output);
-                        var baselinePath = Path.Combine(data, Path.GetFileName(semanticResult.SnapshotPath));
-                        var info = new ErrInfo
-                        {
-                            PdfName = nm,
-                            FailedPages = new List<int>(),
-                            Errs = new List<string>()
-                        };
-
-                        RunResult result;
-                        string message;
-                        if (!File.Exists(baselinePath))
-                        {
-                            result = RunResult.NewTest;
-                            message = "No semantic baseline snapshot found.";
-                            info.Status = TestStatus.Match;
-                        }
-                        else if (SemanticSnapshotsMatch(baselinePath, semanticResult.SnapshotPath))
-                        {
-                            result = RunResult.Match;
-                            message = "";
-                            info.Status = TestStatus.Match;
-                        }
-                        else
-                        {
-                            result = RunResult.Regression;
-                            message = "Semantic snapshot differs from baseline.";
-                            info.Status = TestStatus.Differences;
-                            info.Errs.Add(message);
-                            info.ErrCount = 1;
-                            WriteSemanticDiffHint(baselinePath, semanticResult.SnapshotPath, output);
-                            semanticSuccess = false;
-                        }
-
-                        if (semanticResult.ReviewWarnings.Count > 0)
-                        {
-                            var reviewMessage = $"Review flagged: {semanticResult.ReviewWarnings.Count} heuristic warning(s).";
-                            message = string.IsNullOrEmpty(message) ? reviewMessage : $"{message} {reviewMessage}";
-                        }
-
-                        writer.WriteLine($"[{nm}] {result} {message}");
-                        errInfo.WriteLine(JsonSerializer.Serialize(info));
-                        summary.WriteLine(JsonSerializer.Serialize(new
-                        {
-                            Result = result.ToString(),
-                            PdfName = nm,
-                            Message = message,
-                            ReviewWarnings = semanticResult.ReviewWarnings.Count,
-                            ReviewPath = semanticResult.ReviewPath
-                        }));
-                    }
-                    catch (Exception e)
-                    {
-                        Console.WriteLine("Failure: " + e.Message);
-                        writer.WriteLine($"[{nm}] Regression {e.Message}");
-                        errInfo.WriteLine(JsonSerializer.Serialize(new ErrInfo
-                        {
-                            PdfName = nm,
-                            Status = TestStatus.PdfLexerError,
-                            Failure = true,
-                            FailureMsg = e.Message,
-                            ErrCount = 1,
-                            Errs = new List<string> { e.Message }
-                        }));
-                        summary.WriteLine(JsonSerializer.Serialize(new { Result = RunResult.Regression.ToString(), PdfName = nm, Message = e.Message }));
-                        semanticSuccess = false;
-                    }
-                }
-
-                return semanticSuccess ? 0 : 1;
-            }
-        case "MERGE":
-            return RunMergeTests(pdfPaths, output) ? 0 : 1;
-        case "QUICKSAVE":
-            {
-                var rb = new QuickSave();
-                foreach (var file in pdfPaths)
-                {
-                    Console.WriteLine($"Starting {file}");
-                    writer.WriteLine($"[{Path.GetFileName(file)}] Start"); writer.Flush();
-                    var result = runner.RunTest(rb, file, output);
-                    writer.WriteLine($"[{Path.GetFileName(file)}] {result.Status} {result.Message}");
-                    errInfo.WriteLine(JsonSerializer.Serialize(result.Info));
-                    summary.WriteLine(JsonSerializer.Serialize(new { Result = result.Status.ToString(), PdfName = Path.GetFileName(file), result.Message }));
-                }
-                return 0;
-            }
-        case "DEDUP":
-            {
-                var rb = new Dedup();
-                foreach (var file in pdfPaths)
-                {
-                    Console.WriteLine($"Starting {file}");
-                    writer.WriteLine($"[{Path.GetFileName(file)}] Start"); writer.Flush();
-                    var result = runner.RunTest(rb, file, output);
-                    writer.WriteLine($"[{Path.GetFileName(file)}] {result.Status} {result.Message}");
-                    errInfo.WriteLine(JsonSerializer.Serialize(result.Info));
-                    summary.WriteLine(JsonSerializer.Serialize(new { Result = result.Status.ToString(), PdfName = Path.GetFileName(file), result.Message }));
-                }
-                return 0;
-            }
-        case "REBUILD":
-            {
-                var rb = new Rebuild();
-                foreach (var file in pdfPaths) 
-                {
-                    var result = runner.RunTest(rb, file, output);
-                    writer.WriteLine($"[{Path.GetFileName(file)}] {result.Status} {result.Message}");
-                    errInfo.WriteLine(JsonSerializer.Serialize(result.Info));
-                    summary.WriteLine(JsonSerializer.Serialize(new { Result = result.Status.ToString(), PdfName = Path.GetFileName(file), result.Message }));
-                }
-                return 0;
-            }
-        case "MODEL-REBUILD":
-            {
-                var rb = new ModelRebuild();
-                foreach (var file in pdfPaths)
-                {
-                    if (Path.GetFileName(file) == "__pdf.pdf") { continue; }
-                    { 
-                        try
-                        {
-                            using var pc = PdfDocument.Open(File.ReadAllBytes(file));
-                            if (pc.Pages.Count > 10) { continue; }
-                        } catch (Exception) { }
-                        
-                    }
-                    var result = runner.RunTest(rb, file, output);
-                    writer.WriteLine($"[{Path.GetFileName(file)}] {result.Status} {result.Message}");
-                    errInfo.WriteLine(JsonSerializer.Serialize(result.Info));
-                    summary.WriteLine(JsonSerializer.Serialize(new { Result = result.Status.ToString(), PdfName = Path.GetFileName(file), result.Message }));
-                }
-                return 0;
-            }
-        default:
-            Console.WriteLine("Unknown test type: " + type);
-            return 1;
-    }
-}
-
-static bool SemanticSnapshotsMatch(string baselinePath, string candidatePath)
-{
-    using var baseline = JsonDocument.Parse(File.ReadAllText(baselinePath));
-    using var candidate = JsonDocument.Parse(File.ReadAllText(candidatePath));
-    return JsonElementsEqual(baseline.RootElement, candidate.RootElement);
-}
-
-static void WriteSemanticDiffHint(string baselinePath, string candidatePath, string output)
-{
-    var baseName = Path.GetFileNameWithoutExtension(candidatePath);
-    var diffPath = Path.Combine(output, $"{baseName}_semantic.diff.txt");
-
-    var baselineLines = File.ReadAllLines(baselinePath);
-    var candidateLines = File.ReadAllLines(candidatePath);
-    var max = Math.Max(baselineLines.Length, candidateLines.Length);
-
-    using var writer = new StreamWriter(diffPath, false);
-    writer.WriteLine($"baseline: {baselinePath}");
-    writer.WriteLine($"candidate: {candidatePath}");
-
-    for (var i = 0; i < max; i++)
-    {
-        var baseline = i < baselineLines.Length ? baselineLines[i] : "<missing>";
-        var candidate = i < candidateLines.Length ? candidateLines[i] : "<missing>";
-        if (string.Equals(baseline, candidate, StringComparison.Ordinal))
-        {
-            continue;
-        }
-
-        writer.WriteLine();
-        writer.WriteLine($"line {i + 1}");
-        writer.WriteLine($"baseline:  {baseline}");
-        writer.WriteLine($"candidate: {candidate}");
-        break;
-    }
-}
-
-static bool JsonElementsEqual(JsonElement left, JsonElement right)
-{
-    if (left.ValueKind != right.ValueKind)
-    {
-        return false;
-    }
-
-    switch (left.ValueKind)
-    {
-        case JsonValueKind.Object:
-            var rightProperties = right.EnumerateObject().ToDictionary(x => x.Name, x => x.Value);
-            var propertyCount = 0;
-            foreach (var leftProperty in left.EnumerateObject())
-            {
-                propertyCount++;
-                if (!rightProperties.TryGetValue(leftProperty.Name, out var rightValue))
-                {
-                    return false;
-                }
-
-                if (!JsonElementsEqual(leftProperty.Value, rightValue))
-                {
-                    return false;
-                }
-            }
-
-            return propertyCount == rightProperties.Count;
-        case JsonValueKind.Array:
-            var leftItems = left.EnumerateArray();
-            var rightItems = right.EnumerateArray();
-            while (true)
-            {
-                var hasLeft = leftItems.MoveNext();
-                var hasRight = rightItems.MoveNext();
-                if (hasLeft != hasRight)
-                {
-                    return false;
-                }
-
-                if (!hasLeft)
-                {
-                    return true;
-                }
-
-                if (!JsonElementsEqual(leftItems.Current, rightItems.Current))
-                {
-                    return false;
-                }
-            }
-        case JsonValueKind.String:
-            return string.Equals(left.GetString(), right.GetString(), StringComparison.Ordinal);
-        case JsonValueKind.Number:
-            return string.Equals(left.GetRawText(), right.GetRawText(), StringComparison.Ordinal);
-        case JsonValueKind.True:
-        case JsonValueKind.False:
-            return left.GetBoolean() == right.GetBoolean();
-        case JsonValueKind.Null:
-        case JsonValueKind.Undefined:
+        case "exact":
+            mode = CompareMode.Exact;
+            return true;
+        case "visual":
+        case "visualtolerance":
+            mode = CompareMode.VisualTolerance;
             return true;
         default:
-            return string.Equals(left.GetRawText(), right.GetRawText(), StringComparison.Ordinal);
+            mode = CompareMode.Exact;
+            return false;
     }
 }
 
-
-bool RunMergeTests(string[] pdfs, string output)
+static void PrintSuiteSummary(string suite, IReadOnlyList<FileTestOutcome> outcomes, int skippedCount, long durationMs, int exitCode)
 {
-    bool success = true;
-    var merged = Path.Combine(output, "all.pdf");
+    var byResult = outcomes
+        .GroupBy(o => o.RunResult)
+        .OrderBy(g => g.Key.ToString())
+        .Select(g => $"{g.Key}={g.Count()}");
+    var byStatus = outcomes
+        .GroupBy(o => o.Info.Status)
+        .OrderBy(g => g.Key.ToString())
+        .Select(g => $"{g.Key}={g.Count()}");
 
-    void Log(string msg)
-    {
-        // todo rework this test to new format
-    }
-
-    var counts = new List<(string, int, int)>();
-    {
-        using var fo = File.Create(merged);
-        using var sw = new StreamingWriter(fo);
-
-        foreach (var file in pdfs)
-        {
-            using var fr = File.OpenRead(file);
-            using var doc = PdfDocument.Open(fr);
-            if (doc.Trailer.Get(PdfName.Encrypt) != null)
-            {
-                continue;
-            }
-            var start = sw.PageCount;
-            foreach (var pg in doc.Pages)
-            {
-                sw.AddPage(pg);
-            }
-            counts.Add((file, start, sw.PageCount));
-        }
-        sw.Complete(new PdfDictionary());
-    }
-
-    {
-        using var allfs = File.OpenRead(merged);
-        using var all = PdfDocument.Open(allfs);
-        foreach (var (pdf, start, end) in counts)
-        {
-            var modified = Path.Combine(output, Path.GetFileName(pdf));
-            {
-                using var doc = PdfDocument.Create();
-                for (var i = start; i < end; i++)
-                {
-                    doc.Pages.Add(all.Pages[i]);
-                }
-                using var fo = File.Create(modified);
-                doc.SaveTo(fo);
-            }
-
-            var comparer = new Compare(Path.Combine(output, Path.GetFileNameWithoutExtension(pdf)), 2);
-            var pgs = comparer.CompareAllPages(pdf, modified);
-            var nm = Path.GetFileName(pdf);
-            bool changes = false;
-            for (var i = 0; i < pgs.Count; i++)
-            {
-                var pg = pgs[i];
-                if (pg.HadChanges)
-                {
-                    changes = true;
-                    Log($"[{nm}] failed pg {i} -> {pg.Type.ToString()}");
-                }
-            }
-            if (!changes)
-            {
-                success = false;
-                File.Delete(modified);
-                Log($"[{nm}] passed");
-            }
-            else
-            {
-                Log($"[{nm}] failed");
-                File.Copy(pdf, Path.Combine(output, Path.GetFileNameWithoutExtension(pdf) + "_baseline.pdf"), true);
-            }
-        }
-    }
-    File.Delete(merged);
-    return success;
+    Console.WriteLine($"[{suite}] done in {durationMs}ms (exit={exitCode}, skipped={skippedCount}) | Results: {string.Join(", ", byResult)} | Status: {string.Join(", ", byStatus)}");
 }
-
-
-
-public class ErrInfo
-{
-    public string PdfName { get; set; } = null!;
-    public List<string>? Errs { get; set; }
-    public int ErrCount { get; set; }
-    public List<int>? FailedPages { get; set; }
-    public bool Failure { get; set; }
-    public string? FailureMsg { get; set; }
-    public TestStatus Status { get; set; }
-}
-
-public enum TestStatus
-{
-    PdfLexerError,
-    PdfLexerSkip,
-    Differences,
-    PdfiumError,
-    Match
-}
-

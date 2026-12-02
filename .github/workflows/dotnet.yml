@@ -34,3 +34,9 @@ jobs:
         run: dotnet build util/PdfLexer.Benchmarks/PdfLexer.Benchmarks.csproj -c Release -f net10.0 --no-restore
       - name: Smoke Test Internal Benchmarks
         run: dotnet run --project util/PdfLexer.Benchmarks/PdfLexer.Benchmarks.csproj -c Release -f net10.0 --no-build -- --profile smoke --anyCategories Internal --artifacts ./bench-smoke-artifacts
+      - name: Restore Regression Tester (Release)
+        run: dotnet restore util/pdflexer.PdfiumRegressionTester/pdflexer.PdfiumRegressionTester.csproj -p:Configuration=Release
+      - name: Build Regression Tester (Release)
+        run: dotnet build util/pdflexer.PdfiumRegressionTester/pdflexer.PdfiumRegressionTester.csproj -c Release -f net10.0 --no-restore
+      - name: Smoke Test Regression Suite
+        run: dotnet run --project util/pdflexer.PdfiumRegressionTester/pdflexer.PdfiumRegressionTester.csproj -c Release -f net10.0 --no-build -- --type all --data util/pdflexer.PdfiumRegressionTester --pdfs test/pdfs/pdfjs --pdf-list util/pdflexer.PdfiumRegressionTester/baselines/ci-smoke-pdfs.txt --output ./regression-smoke-results --workers 2 --ppp 2 --strict

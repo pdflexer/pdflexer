@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using PdfLexer;
 using PdfLexer.Content;
 using PdfLexer.DOM;
@@ -24,7 +26,12 @@ internal sealed class SemanticTextTests
         WriteIndented = true
     };
 
-    public SemanticTextRunResult RunOne(string pdf, string output)
+    public SemanticTextTests()
+    {
+        PdfRuntimeInitializer.EnsureTextAndEncodingInitialized();
+    }
+
+    public SemanticTextRunResult RunOne(string pdf, string output, bool writeOverlay = true)
     {
         Directory.CreateDirectory(output);
 
@@ -32,7 +39,7 @@ internal sealed class SemanticTextTests
         var baseName = Path.GetFileNameWithoutExtension(name);
 
         using var doc = PdfDocument.Open(File.ReadAllBytes(pdf));
-        using var overlayDoc = PdfDocument.Create();
+        using var overlayDoc = writeOverlay ? PdfDocument.Create() : null;
 
         var pages = new List<SemanticPageSnapshot>(doc.Pages.Count);
         var pageNumber = 1;
@@ -50,7 +57,10 @@ internal sealed class SemanticTextTests
             });
 
             pages.Add(CreateSnapshot(pageNumber, raw, deduplicated));
-            AddOverlayPage(overlayDoc, page, raw, deduplicated);
+            if (overlayDoc != null)
+            {
+                AddOverlayPage(overlayDoc, page, raw, deduplicated);
+            }
             pageNumber++;
         }
 
@@ -66,16 +76,154 @@ internal sealed class SemanticTextTests
         var snapshotPath = Path.Combine(output, $"{baseName}_semantic.json");
         File.WriteAllText(snapshotPath, JsonSerializer.Serialize(snapshot, JsonOptions));
 
-        var overlayPath = Path.Combine(output, $"{baseName}_semantic_overlay.pdf");
-        overlayDoc.SaveTo(overlayPath);
+        string? overlayPath = null;
+        if (overlayDoc != null)
+        {
+            overlayPath = Path.Combine(output, $"{baseName}_semantic_overlay.pdf");
+            overlayDoc.SaveTo(overlayPath);
+        }
+
         var reviewPath = Path.Combine(output, $"{baseName}_semantic_review.txt");
         WriteReviewFile(reviewPath, snapshot);
         return new SemanticTextRunResult
         {
             SnapshotPath = snapshotPath,
-            OverlayPath = overlayPath,
+            OverlayPath = overlayPath ?? string.Empty,
             ReviewPath = reviewPath,
-            ReviewWarnings = review.Warnings
+            ReviewWarnings = review.Warnings,
+            NotApplicableReason = review.NotApplicableReason
+        };
+    }
+
+    internal FileTestOutcome RunOneDetailed(
+        string pdf,
+        string output,
+        string dataDir,
+        Dictionary<string, ErrInfo>? baselineMap = null,
+        bool keepOutputs = false,
+        bool alwaysDumpOverlays = false)
+    {
+        var sw = Stopwatch.StartNew();
+        Directory.CreateDirectory(output);
+
+        var nm = Path.GetFileName(pdf);
+        var baseName = Path.GetFileNameWithoutExtension(nm);
+        var artifacts = new ArtifactLinks();
+        var info = new ErrInfo
+        {
+            PdfName = nm,
+            FailedPages = new List<int>(),
+            Errs = new List<string>()
+        };
+        int warningCount = 0;
+        string? notApplicableReason = null;
+
+        try
+        {
+            var writeOverlay = keepOutputs || alwaysDumpOverlays;
+            var semanticResult = RunOne(pdf, output, writeOverlay);
+            warningCount = semanticResult.ReviewWarnings.Count;
+            notApplicableReason = semanticResult.NotApplicableReason;
+
+            artifacts.SemanticSnapshotJson = Tests.TestRunner.MakeRelativePath(output, semanticResult.SnapshotPath);
+            artifacts.SemanticReviewTxt = Tests.TestRunner.MakeRelativePath(output, semanticResult.ReviewPath);
+
+            var baselineSnapshotPath = Path.Combine(dataDir, Path.GetFileName(semanticResult.SnapshotPath));
+            if (!File.Exists(baselineSnapshotPath))
+            {
+                info.Status = TestStatus.Match;
+            }
+            else if (SemanticDiffWriter.SnapshotsMatch(baselineSnapshotPath, semanticResult.SnapshotPath))
+            {
+                info.Status = TestStatus.Match;
+            }
+            else
+            {
+                info.Status = TestStatus.Differences;
+                info.Errs.Add("Semantic snapshot differs from baseline.");
+                info.ErrCount = 1;
+                var diffPath = Path.Combine(output, $"{baseName}_semantic.diff.txt");
+                SemanticDiffWriter.WriteDiff(baselineSnapshotPath, semanticResult.SnapshotPath, diffPath);
+                artifacts.SemanticDiffTxt = Tests.TestRunner.MakeRelativePath(output, diffPath);
+
+                // Ensure overlay exists when there is a difference even if initially skipped
+                if (!writeOverlay)
+                {
+                    var overlayResult = RunOne(pdf, output, writeOverlay: true);
+                    semanticResult = overlayResult;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(semanticResult.OverlayPath) && File.Exists(semanticResult.OverlayPath))
+            {
+                artifacts.SemanticOverlayPdf = Tests.TestRunner.MakeRelativePath(output, semanticResult.OverlayPath);
+            }
+        }
+        catch (PdfLexerPasswordException)
+        {
+            info.Status = TestStatus.PdfLexerSkip;
+            info.FailureMsg = "PdfLexerPasswordException";
+        }
+        catch (NotSupportedException ex) when (ex.Message.Contains("encryption", StringComparison.OrdinalIgnoreCase))
+        {
+            info.Status = TestStatus.PdfLexerSkip;
+            info.FailureMsg = "NotSupportedException - encryption";
+        }
+        catch (Exception ex)
+        {
+            info.Status = TestStatus.PdfLexerError;
+            info.Failure = true;
+            info.FailureMsg = ex.Message;
+            info.ErrCount = 1;
+            info.Errs = new List<string> { ex.Message };
+        }
+
+        sw.Stop();
+        ErrInfo? baseline = null;
+        baselineMap?.TryGetValue(nm, out baseline);
+
+        // Preserve historical semantic snapshot comparison behavior: if a baseline snapshot exists on disk,
+        // differences vs that snapshot are Regression when no ErrInfo baseline overrides it.
+        var (runResult, message, prevStatus) = TransitionClassifier.Classify(baseline, info);
+        if (baseline == null && info.Status == TestStatus.Match && string.IsNullOrEmpty(artifacts.SemanticDiffTxt))
+        {
+            var snapFile = Path.Combine(dataDir, $"{baseName}_semantic.json");
+            if (!File.Exists(snapFile))
+            {
+                runResult = RunResult.NewTest;
+                message = "No semantic baseline snapshot found.";
+            }
+            else
+            {
+                runResult = RunResult.Match;
+                message = string.Empty;
+            }
+        }
+        else if (baseline == null && info.Status == TestStatus.Differences)
+        {
+            runResult = RunResult.Regression;
+            message = "Semantic snapshot differs from baseline.";
+        }
+
+        if (warningCount > 0)
+        {
+            var reviewMessage = $"Review flagged: {warningCount} heuristic warning(s).";
+            message = string.IsNullOrEmpty(message) ? reviewMessage : $"{message} {reviewMessage}";
+        }
+
+        return new FileTestOutcome
+        {
+            Suite = "semantic",
+            PdfName = nm,
+            InputPath = pdf,
+            RunResult = runResult,
+            PreviousStatus = prevStatus,
+            Info = info,
+            Message = message,
+            DurationMs = sw.ElapsedMilliseconds,
+            ReviewWarnings = warningCount,
+            NotApplicableReason = notApplicableReason,
+            Artifacts = artifacts
         };
     }
 
@@ -217,12 +365,26 @@ internal sealed class SemanticTextTests
         var lines = pages.SelectMany(x => x.DeduplicatedReadingLines).ToList();
         var paragraphs = pages.SelectMany(x => x.DeduplicatedReadingParagraphs).ToList();
         var stats = CreateStats(words, lines, paragraphs);
-        var warnings = new List<string>();
 
-        warnings.AddRange(EvaluateStats(stats, "document"));
-        foreach (var page in pages.Where(x => x.Review.Warnings.Count > 0))
+        string? notApplicableReason = stats.Applicable ? null : GetNotApplicableReason(stats, "document");
+        var warnings = new List<string>();
+        var notApplicableNotes = new List<string>();
+
+        if (stats.Applicable)
         {
-            warnings.AddRange(page.Review.Warnings);
+            warnings.AddRange(EvaluateApplicableStats(stats, "document"));
+        }
+
+        foreach (var page in pages)
+        {
+            if (!string.IsNullOrEmpty(page.Review.NotApplicableReason))
+            {
+                notApplicableNotes.Add(page.Review.NotApplicableReason);
+            }
+            if (page.Review.Warnings.Count > 0)
+            {
+                warnings.AddRange(page.Review.Warnings);
+            }
         }
 
         return new SemanticReviewSnapshot
@@ -230,6 +392,8 @@ internal sealed class SemanticTextTests
             Scope = "document",
             MostlyTextual = stats.MostlyTextual,
             Applicable = stats.Applicable,
+            NotApplicableReason = notApplicableReason,
+            NotApplicableNotes = notApplicableNotes.Count > 0 ? notApplicableNotes : null,
             AverageCharsPerWord = stats.AverageCharsPerWord,
             AverageWordsPerLine = stats.AverageWordsPerLine,
             AverageLinesPerParagraph = stats.AverageLinesPerParagraph,
@@ -246,19 +410,24 @@ internal sealed class SemanticTextTests
         IReadOnlyList<SemanticLineSnapshot> lines,
         IReadOnlyList<SemanticParagraphSnapshot> paragraphs)
     {
+        var scope = $"page {pageNumber}";
         var stats = CreateStats(words, lines, paragraphs);
+        var notApplicableReason = stats.Applicable ? null : GetNotApplicableReason(stats, scope);
+        var warnings = stats.Applicable ? EvaluateApplicableStats(stats, scope) : new List<string>();
+
         return new SemanticReviewSnapshot
         {
-            Scope = $"page {pageNumber}",
+            Scope = scope,
             MostlyTextual = stats.MostlyTextual,
             Applicable = stats.Applicable,
+            NotApplicableReason = notApplicableReason,
             AverageCharsPerWord = stats.AverageCharsPerWord,
             AverageWordsPerLine = stats.AverageWordsPerLine,
             AverageLinesPerParagraph = stats.AverageLinesPerParagraph,
             WordCount = stats.WordCount,
             LineCount = stats.LineCount,
             ParagraphCount = stats.ParagraphCount,
-            Warnings = EvaluateStats(stats, $"page {pageNumber}")
+            Warnings = warnings
         };
     }
 
@@ -315,14 +484,9 @@ internal sealed class SemanticTextTests
         };
     }
 
-    private static List<string> EvaluateStats(SemanticStats stats, string scope)
+    private static List<string> EvaluateApplicableStats(SemanticStats stats, string scope)
     {
         var warnings = new List<string>();
-        if (!stats.Applicable)
-        {
-            warnings.Add(GetNotApplicableReason(stats, scope));
-            return warnings;
-        }
 
         if (stats.AverageCharsPerWord < MinAverageCharsPerWord || stats.AverageCharsPerWord > MaxAverageCharsPerWord)
         {
@@ -348,6 +512,10 @@ internal sealed class SemanticTextTests
         writer.WriteLine($"pdf: {snapshot.PdfName}");
         writer.WriteLine($"applicable: {snapshot.Review.Applicable}");
         writer.WriteLine($"mostly_textual: {snapshot.Review.MostlyTextual}");
+        if (!string.IsNullOrEmpty(snapshot.Review.NotApplicableReason))
+        {
+            writer.WriteLine($"not_applicable_reason: {snapshot.Review.NotApplicableReason}");
+        }
         writer.WriteLine($"avg_chars_per_word: {snapshot.Review.AverageCharsPerWord:0.00}");
         writer.WriteLine($"avg_words_per_line: {snapshot.Review.AverageWordsPerLine:0.00}");
         writer.WriteLine($"avg_lines_per_paragraph: {snapshot.Review.AverageLinesPerParagraph:0.00}");
@@ -359,9 +527,9 @@ internal sealed class SemanticTextTests
         if (!snapshot.Review.Applicable)
         {
             writer.WriteLine("review: heuristic review not applicable");
-            foreach (var warning in snapshot.Review.Warnings)
+            if (!string.IsNullOrEmpty(snapshot.Review.NotApplicableReason))
             {
-                writer.WriteLine($"- {warning}");
+                writer.WriteLine($"- {snapshot.Review.NotApplicableReason}");
             }
         }
         else if (snapshot.Review.Warnings.Count == 0)
@@ -374,6 +542,16 @@ internal sealed class SemanticTextTests
             foreach (var warning in snapshot.Review.Warnings)
             {
                 writer.WriteLine($"- {warning}");
+            }
+        }
+
+        if (snapshot.Review.NotApplicableNotes is { Count: > 0 })
+        {
+            writer.WriteLine();
+            writer.WriteLine("not applicable pages:");
+            foreach (var note in snapshot.Review.NotApplicableNotes)
+            {
+                writer.WriteLine($"- {note}");
             }
         }
     }
@@ -478,6 +656,7 @@ internal sealed class SemanticTextRunResult
     public required string OverlayPath { get; init; }
     public required string ReviewPath { get; init; }
     public required IReadOnlyList<string> ReviewWarnings { get; init; }
+    public string? NotApplicableReason { get; init; }
 }
 
 internal sealed class SemanticReviewSnapshot
@@ -485,6 +664,13 @@ internal sealed class SemanticReviewSnapshot
     public required string Scope { get; init; }
     public required bool MostlyTextual { get; init; }
     public required bool Applicable { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NotApplicableReason { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? NotApplicableNotes { get; init; }
+
     public required double AverageCharsPerWord { get; init; }
     public required double AverageWordsPerLine { get; init; }
     public required double AverageLinesPerParagraph { get; init; }
